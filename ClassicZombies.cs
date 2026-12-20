@@ -1,7 +1,6 @@
 // Reference: Newtonsoft.Json
 // Requires: NpcSpawn
 // Optional: Kits (for custom loadouts)
-// Optional: InfoPanel (for on-screen zombie counter)
 
 using System;
 using System.Collections.Generic;
@@ -18,19 +17,12 @@ namespace Oxide.Plugins
     [Description("Classic zombies using NpcSpawn. Roam the map and form a monthly horde. Requires NpcSpawn and Kits.")]
     class ClassicZombies : RustPlugin
     {
-        // Injected by Oxide. NpcSpawn is required; Kits and InfoPanel are optional.
+        // Injected by Oxide. NpcSpawn is required; Kits is optional.
         [PluginReference]
         private Plugin NpcSpawn;
 
         [PluginReference]
         private Plugin Kits;
-
-        [PluginReference]
-        private Plugin InfoPanel;
-
-        private const string InfoPanelName = "ClassicZombies";
-        private const string ZombiePanel = "ZombieCountPanel";
-        private bool infoPanelRegistered;
 
         // --- Data & tracking ---
         private const string DataFileName = "ClassicZombies";
@@ -255,9 +247,6 @@ namespace Oxide.Plugins
 
             CacheNpcConfigs();
 
-            if (InfoPanel != null)
-                RegisterInfoPanel();
-
             timer.Every(config.HordeCheckInterval, CheckMonthlyHorde);
             roamingAITimer = timer.Every(config.AIUpdateInterval, UpdateSimpleAI);
 
@@ -272,116 +261,26 @@ namespace Oxide.Plugins
             int needed = config.RoamingCount - alive;
             if (needed > 0)
             {
-                var positions = GetEvenlyDistributedPositions(needed);
-                foreach (var pos in positions)
-                    SpawnZombie(pos);
+                Puts($"Spawning {needed} roaming zombies (staggered)...");
+                SpawnRoamingZombies(needed);
             }
 
-            // Delay the final count slightly so NpcSpawn has time to finish registering the NPCs
-            timer.Once(1f, () =>
+            // Longer delay so staggered spawns finish and NpcSpawn registers them
+            timer.Once(Mathf.Max(5f, needed * config.SpawnDelay + 2f), () =>
             {
                 int finalAlive = GetAliveRoamingCount();
-                Puts($"ClassicZombies loaded (NpcSpawn). Alive roaming: {finalAlive}/{config.RoamingCount}");
+                Puts($"ClassicZombies ready. Alive roaming: {finalAlive}/{config.RoamingCount}");
             });
         }
 
         private void Unload()
         {
-            // Cleanly hide InfoPanel panel before we disappear
-            if (InfoPanel != null && infoPanelRegistered)
-            {
-                try
-                {
-                    InfoPanel.Call("HidePanel", InfoPanelName, ZombiePanel);
-                }
-                catch { /* InfoPanel may already be unloading */ }
-                infoPanelRegistered = false;
-            }
-
             SaveData();
             foreach (var id in roamingZombieIds.Concat(hordeZombieIds).ToList())
                 RemoveZombie(id);
 
             hordeUpdateTimer?.Destroy();
             roamingAITimer?.Destroy();
-        }
-
-        private void RegisterInfoPanel()
-        {
-            if (InfoPanel == null || infoPanelRegistered) return;
-
-            // Longer delay so InfoPanel is fully ready
-            timer.Once(5f, () =>
-            {
-                if (InfoPanel == null) return;
-
-                try
-                {
-                    // Skip SendPanelInfo if it causes issues; PanelRegister is the important call
-                    string panelJson = @"{
-                        ""Autoload"": true,
-                        ""Available"": true,
-                        ""Dock"": ""BottomPanel"",
-                        ""AnchorX"": ""Left"",
-                        ""AnchorY"": ""Bottom"",
-                        ""Width"": 0.15,
-                        ""Height"": 0.9,
-                        ""Margin"": ""0 0.005 0 0.005"",
-                        ""Order"": 5,
-                        ""Text"": {
-                            ""Content"": ""Zombies: 0"",
-                            ""FontSize"": 12,
-                            ""FontColor"": ""1 1 1 1"",
-                            ""Align"": ""MiddleCenter""
-                        }
-                    }";
-
-                    object result = InfoPanel.Call("PanelRegister", InfoPanelName, ZombiePanel, panelJson);
-                    if (result is bool success && success)
-                    {
-                        InfoPanel.Call("ShowPanel", InfoPanelName, ZombiePanel);
-                        infoPanelRegistered = true;
-                        timer.Every(15f, UpdateInfoPanel);
-                        Puts("InfoPanel zombie counter registered successfully.");
-                    }
-                    else
-                    {
-                        PrintWarning("InfoPanel PanelRegister returned false or null. InfoPanel may not be fully loaded. Counter disabled.");
-                    }
-                }
-                catch (Exception ex)
-                {
-                    PrintWarning($"InfoPanel registration skipped (InfoPanel error): {ex.Message}");
-                }
-            });
-        }
-
-        private void UpdateInfoPanel()
-        {
-            if (InfoPanel == null || !infoPanelRegistered) return;
-
-            try
-            {
-                int alive = GetAliveRoamingCount();
-                int horde = hordeZombieIds.Count + (hordeLeaderId != 0 ? 1 : 0);
-                string text = $"Zombies: {alive}/{config.RoamingCount}";
-                if (horde > 0)
-                    text += $" | Horde: {horde}";
-
-                InfoPanel.Call("SetPanelAttribute", InfoPanelName, ZombiePanel + "Text", "Content", text);
-                InfoPanel.Call("RefreshPanel", InfoPanelName, ZombiePanel);
-            }
-            catch
-            {
-                // Silently ignore if panel was removed
-                infoPanelRegistered = false;
-            }
-        }
-
-        private void OnPluginLoaded(Plugin plugin)
-        {
-            if (plugin?.Title == "InfoPanel")
-                RegisterInfoPanel();
         }
 
         private void LoadData()
