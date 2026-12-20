@@ -130,6 +130,9 @@ namespace Oxide.Plugins
             [JsonProperty("Redistribute roaming zombies every (seconds, 0 = disabled)")]
             public float RedistributeInterval = 600f;
 
+            [JsonProperty("Respawn dead roaming zombies every (seconds, 0 = disabled)")]
+            public float RespawnInterval = 300f;
+
             [JsonProperty("Spawn delay between zombies (seconds)")]
             public float SpawnDelay = 0.1f;
 
