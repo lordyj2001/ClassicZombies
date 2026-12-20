@@ -66,8 +66,65 @@ namespace Oxide.Plugins
             [JsonProperty("Zombie kit name (create with Kits plugin)")]
             public string KitName = "zombie";
 
+            [JsonProperty("Zombie kits (randomly chosen, leave empty to use single KitName)")]
+            public List<string> ZombieKits = new List<string>();
+
             [JsonProperty("Leader kit name (optional)")]
             public string LeaderKitName = "zombie_leader";
+
+            [JsonProperty("Enable call for help when attacked")]
+            public bool EnableCallForHelp = true;
+
+            [JsonProperty("Call for help range")]
+            public float CallForHelpRange = 40f;
+
+            [JsonProperty("Call for help sound (effect prefab)")]
+            public string CallForHelpSound = "assets/bundled/prefabs/fx/player/howl.prefab";
+
+            [JsonProperty("Enable kit personalities (runner/tank)")]
+            public bool EnableKitPersonalities = true;
+
+            [JsonProperty("Runner kit names (faster, weaker)")]
+            public List<string> RunnerKits = new List<string> { "zombie_runner" };
+
+            [JsonProperty("Tank kit names (slower, tougher)")]
+            public List<string> TankKits = new List<string> { "zombie_tank" };
+
+            [JsonProperty("Enable night aggression boost")]
+            public bool EnableNightAggression = true;
+
+            [JsonProperty("Night speed multiplier")]
+            public float NightSpeedMultiplier = 1.25f;
+
+            [JsonProperty("Night damage multiplier")]
+            public float NightDamageMultiplier = 1.3f;
+
+            [JsonProperty("Enable daylight hiding")]
+            public bool EnableDaylightHiding = false;
+
+            [JsonProperty("Enable pack hunting")]
+            public bool EnablePackHunting = true;
+
+            [JsonProperty("Pack hunting range")]
+            public float PackHuntRange = 50f;
+
+            [JsonProperty("Speed modifier range (min, max)")]
+            public float SpeedModMin = 0.8f;
+
+            [JsonProperty("Speed modifier range max")]
+            public float SpeedModMax = 1.3f;
+
+            [JsonProperty("Health modifier range min")]
+            public float HealthModMin = 0.7f;
+
+            [JsonProperty("Health modifier range max")]
+            public float HealthModMax = 1.5f;
+
+            [JsonProperty("Damage modifier range min")]
+            public float DamageModMin = 0.8f;
+
+            [JsonProperty("Damage modifier range max")]
+            public float DamageModMax = 1.4f;
 
             [JsonProperty("Roam interval (seconds)")]
             public float RoamInterval = 120f;
@@ -408,13 +465,60 @@ namespace Oxide.Plugins
             leaderNpcConfig = BuildNpcConfig(true);
         }
 
+        private string GetRandomKit(bool isLeader)
+        {
+            var list = isLeader ? config.LeaderKits : config.ZombieKits;
+            if (list != null && list.Count > 0)
+            {
+                var valid = new List<string>();
+                foreach (var k in list)
+                    if (!string.IsNullOrEmpty(k))
+                        valid.Add(k);
+                if (valid.Count > 0)
+                    return valid[UnityEngine.Random.Range(0, valid.Count)];
+            }
+            return isLeader && !string.IsNullOrEmpty(config.LeaderKitName) ? config.LeaderKitName : config.KitName;
+        }
+
         private JObject BuildNpcConfig(bool isLeader)
         {
             string name = isLeader ? "Zombie Leader" : "Zombie";
             float health = isLeader ? config.ZombieHealth * config.LeaderHealthMultiplier : config.ZombieHealth;
             float speed = isLeader ? config.LeaderSpeed : config.ZombieSpeed;
             float damage = isLeader ? config.LeaderDamageScale : config.DamageScale;
-            string kit = isLeader && !string.IsNullOrEmpty(config.LeaderKitName) ? config.LeaderKitName : config.KitName;
+            string kit = GetRandomKit(isLeader);
+
+            // Kit personalities
+            if (config.EnableKitPersonalities && !isLeader)
+            {
+                if (config.RunnerKits != null && config.RunnerKits.Contains(kit))
+                {
+                    speed *= 1.4f;
+                    health *= 0.6f;
+                    damage *= 0.7f;
+                }
+                else if (config.TankKits != null && config.TankKits.Contains(kit))
+                {
+                    speed *= 0.7f;
+                    health *= 1.8f;
+                    damage *= 1.2f;
+                }
+            }
+
+            // Night aggression
+            if (config.EnableNightAggression && IsNight())
+            {
+                speed *= config.NightSpeedMultiplier;
+                damage *= config.NightDamageMultiplier;
+            }
+
+            // Optional random ability modifiers
+            if (config.EnableAbilityModifiers && !isLeader)
+            {
+                speed *= UnityEngine.Random.Range(config.SpeedModMin, config.SpeedModMax);
+                health *= UnityEngine.Random.Range(config.HealthModMin, config.HealthModMax);
+                damage *= UnityEngine.Random.Range(config.DamageModMin, config.DamageModMax);
+            }
 
             return new JObject
             {
@@ -451,12 +555,8 @@ namespace Oxide.Plugins
             if (NpcSpawn == null) return 0;
             if (position.y < 1f) return 0; // reject bad positions early
 
-            var configJson = isLeader ? leaderNpcConfig : normalNpcConfig;
-            if (configJson == null)
-            {
-                CacheNpcConfigs();
-                configJson = isLeader ? leaderNpcConfig : normalNpcConfig;
-            }
+            // Build a fresh config so the kit can be randomized per zombie
+            var configJson = BuildNpcConfig(isLeader);
 
             object result = NpcSpawn.Call("SpawnNpc", position, configJson);
             if (result == null) return 0;
@@ -763,15 +863,125 @@ namespace Oxide.Plugins
             return Vector3.Distance(npc.transform.position, newHome) >= config.MinHomeUpdateDistance;
         }
 
+        private void CallNearbyZombies(BasePlayer hurtZombie, Vector3 threatPos)
+        {
+            if (hurtZombie == null) return;
+
+            // Play call sound
+            if (!string.IsNullOrEmpty(config.CallForHelpSound))
+                Effect.server.Run(config.CallForHelpSound, hurtZombie.transform.position);
+
+            foreach (var id in roamingZombieIds)
+            {
+                if (id == hurtZombie.userID) continue;
+                var npc = BasePlayer.FindByID(id);
+                if (npc == null || npc.IsDestroyed) continue;
+
+                if (Vector3.Distance(npc.transform.position, hurtZombie.transform.position) <= config.CallForHelpRange)
+                {
+                    if (ShouldUpdateHome(npc, threatPos))
+                        NpcSpawn?.Call("ChangeHomePosition", npc, threatPos);
+                }
+            }
+        }
+
         private void UpdateSimpleAI()
         {
-            // Only run heavy horde logic while a horde is active
             if (hordeActive && hordeLeaderId != 0)
                 UpdateHordeAI();
 
-            // Retreat checks are cheap enough to run on the same interval
             if (config.EnableRetreat)
                 CheckRetreats();
+
+            if (config.EnablePackHunting && !hordeActive)
+                UpdatePackHunting();
+
+            if (config.EnableDaylightHiding && !IsNight())
+                UpdateDaylightHiding();
+        }
+
+        private void UpdatePackHunting()
+        {
+            if (!config.EnablePackHunting || hordeActive) return;
+
+            foreach (var id in roamingZombieIds)
+            {
+                var npc = BasePlayer.FindByID(id);
+                if (npc == null || npc.IsDestroyed) continue;
+
+                BasePlayer target = null;
+                float best = config.PackHuntRange;
+                foreach (var p in BasePlayer.activePlayerList)
+                {
+                    if (!p.IsConnected || p.IsSleeping()) continue;
+                    float d = Vector3.Distance(npc.transform.position, p.transform.position);
+                    if (d < best) { best = d; target = p; }
+                }
+
+                if (target == null) continue;
+
+                foreach (var otherId in roamingZombieIds)
+                {
+                    if (otherId == id) continue;
+                    var other = BasePlayer.FindByID(otherId);
+                    if (other == null || other.IsDestroyed) continue;
+                    if (Vector3.Distance(other.transform.position, npc.transform.position) > config.PackHuntRange) continue;
+
+                    if (ShouldUpdateHome(other, target.transform.position))
+                        NpcSpawn?.Call("ChangeHomePosition", other, target.transform.position);
+                }
+                break;
+            }
+        }
+
+        private void UpdateDaylightHiding()
+        {
+            // Simple version: move zombies toward lower terrain or away from open areas during day
+            // Full cave/building detection would require more complex raycasts; this is a light approximation
+            foreach (var id in roamingZombieIds)
+            {
+                var npc = BasePlayer.FindByID(id);
+                if (npc == null || npc.IsDestroyed) continue;
+
+                // Prefer moving toward slightly lower ground (rough proxy for cover)
+                var pos = npc.transform.position;
+                var hidePos = pos + UnityEngine.Random.insideUnitSphere * 20f;
+                hidePos.y = TerrainMeta.HeightMap.GetHeight(hidePos);
+                if (hidePos.y < pos.y - 2f && ShouldUpdateHome(npc, hidePos))
+                    NpcSpawn?.Call("ChangeHomePosition", npc, hidePos);
+            }
+        }
+
+            // Find any zombie that is currently close to a player and pull nearby zombies toward that player
+            foreach (var id in roamingZombieIds)
+            {
+                var npc = BasePlayer.FindByID(id);
+                if (npc == null || npc.IsDestroyed) continue;
+
+                BasePlayer target = null;
+                float best = config.PackHuntRange;
+                foreach (var p in BasePlayer.activePlayerList)
+                {
+                    if (!p.IsConnected || p.IsSleeping()) continue;
+                    float d = Vector3.Distance(npc.transform.position, p.transform.position);
+                    if (d < best) { best = d; target = p; }
+                }
+
+                if (target == null) continue;
+
+                // Pull other nearby zombies toward the same target
+                foreach (var otherId in roamingZombieIds)
+                {
+                    if (otherId == id) continue;
+                    var other = BasePlayer.FindByID(otherId);
+                    if (other == null || other.IsDestroyed) continue;
+                    if (Vector3.Distance(other.transform.position, npc.transform.position) > config.PackHuntRange) continue;
+
+                    if (ShouldUpdateHome(other, target.transform.position))
+                        NpcSpawn?.Call("ChangeHomePosition", other, target.transform.position);
+                }
+                break; // one pack focus per tick is enough
+            }
         }
 
         private void UpdateHordeAI()
@@ -1024,7 +1234,17 @@ namespace Oxide.Plugins
             if (entity == null || info == null || info.Initiator == null) return;
 
             var victim = entity as BasePlayer;
-            if (victim == null || victim.IsNpc) return;
+            if (victim == null) return;
+
+            // Zombie taking damage → call for help
+            if (victim.IsNpc && (roamingZombieIds.Contains(victim.userID) || hordeZombieIds.Contains(victim.userID)))
+            {
+                if (config.EnableCallForHelp)
+                    CallNearbyZombies(victim, info.Initiator.transform.position);
+                return;
+            }
+
+            if (victim.IsNpc) return;
 
             var attacker = info.Initiator as BasePlayer;
             if (attacker == null || !attacker.IsNpc) return;
