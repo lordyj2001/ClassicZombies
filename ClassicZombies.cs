@@ -37,6 +37,8 @@ namespace Oxide.Plugins
         // Reusable lists to reduce GC pressure in hot paths
         private readonly List<ulong> tempIdList = new List<ulong>(64);
         private readonly List<BasePlayer> tempPlayerList = new List<BasePlayer>(32);
+        private Dictionary<ulong, float> lastHealth = new Dictionary<ulong, float>();
+        private Dictionary<ulong, float> retreatUntil = new Dictionary<ulong, float>();
         private int recentPlayerDeaths;
         private float lastDeathReset;
 
@@ -156,8 +158,17 @@ namespace Oxide.Plugins
             [JsonProperty("Horde difficulty scale per month (0 = disabled)")]
             public float HordeScalePerMonth = 0.05f;
 
+            [JsonProperty("Maximum horde difficulty multiplier")]
+            public float MaxHordeDifficulty = 3f;
+
             [JsonProperty("Damage scale per online player")]
             public float DamageScalePerPlayer = 0.1f;
+
+            [JsonProperty("Maximum damage scale")]
+            public float MaxDamageScale = 2.5f;
+
+            [JsonProperty("Chance of one-shot from behind (0-1)")]
+            public float OneShotFromBehindChance = 0.01f;
 
             [JsonProperty("Enable dynamic event triggers")]
             public bool EnableDynamicTriggers = true;
