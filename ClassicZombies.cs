@@ -274,53 +274,73 @@ namespace Oxide.Plugins
         {
             if (InfoPanel == null || infoPanelRegistered) return;
 
-            // Tell InfoPanel about our panel names first
-            InfoPanel.Call("SendPanelInfo", InfoPanelName, new List<string> { ZombiePanel });
+            // Delay slightly so InfoPanel is fully initialized
+            timer.Once(2f, () =>
+            {
+                if (InfoPanel == null) return;
 
-            string panelJson = @"{
-                ""Autoload"": true,
-                ""Available"": true,
-                ""Dock"": ""BottomPanel"",
-                ""AnchorX"": ""Left"",
-                ""AnchorY"": ""Bottom"",
-                ""Width"": 0.12,
-                ""Height"": 0.9,
-                ""Margin"": ""0 0.005 0 0.005"",
-                ""Order"": 10,
-                ""Text"": {
-                    ""Content"": ""Zombies: 0"",
-                    ""FontSize"": 12,
-                    ""FontColor"": ""1 1 1 1"",
-                    ""Align"": ""MiddleCenter""
+                try
+                {
+                    InfoPanel.Call("SendPanelInfo", InfoPanelName, new List<string> { ZombiePanel });
+
+                    string panelJson = @"{
+                        ""Autoload"": true,
+                        ""Available"": true,
+                        ""Dock"": ""BottomPanel"",
+                        ""AnchorX"": ""Left"",
+                        ""AnchorY"": ""Bottom"",
+                        ""Width"": 0.15,
+                        ""Height"": 0.9,
+                        ""Margin"": ""0 0.005 0 0.005"",
+                        ""Order"": 5,
+                        ""Text"": {
+                            ""Content"": ""Zombies: 0"",
+                            ""FontSize"": 12,
+                            ""FontColor"": ""1 1 1 1"",
+                            ""Align"": ""MiddleCenter""
+                        }
+                    }";
+
+                    object result = InfoPanel.Call("PanelRegister", InfoPanelName, ZombiePanel, panelJson);
+                    if (result is bool success && success)
+                    {
+                        InfoPanel.Call("ShowPanel", InfoPanelName, ZombiePanel);
+                        infoPanelRegistered = true;
+                        timer.Every(15f, UpdateInfoPanel);
+                        Puts("InfoPanel zombie counter registered successfully.");
+                    }
+                    else
+                    {
+                        PrintWarning("InfoPanel PanelRegister returned false. You may need to delete the ClassicZombies entry from InfoPanel config and reload both plugins.");
+                    }
                 }
-            }";
-
-            object result = InfoPanel.Call("PanelRegister", InfoPanelName, ZombiePanel, panelJson);
-            if (result is bool success && success)
-            {
-                InfoPanel.Call("ShowPanel", InfoPanelName, ZombiePanel);
-                infoPanelRegistered = true;
-                timer.Every(10f, UpdateInfoPanel);
-                Puts("InfoPanel zombie counter registered successfully.");
-            }
-            else
-            {
-                PrintWarning("InfoPanel PanelRegister failed. Check InfoPanel config.");
-            }
+                catch (Exception ex)
+                {
+                    PrintWarning($"InfoPanel registration error: {ex.Message}");
+                }
+            });
         }
 
         private void UpdateInfoPanel()
         {
             if (InfoPanel == null || !infoPanelRegistered) return;
 
-            int alive = GetAliveRoamingCount();
-            int horde = hordeZombieIds.Count + (hordeLeaderId != 0 ? 1 : 0);
-            string text = $"Zombies: {alive}/{config.RoamingCount}";
-            if (horde > 0)
-                text += $" | Horde: {horde}";
+            try
+            {
+                int alive = GetAliveRoamingCount();
+                int horde = hordeZombieIds.Count + (hordeLeaderId != 0 ? 1 : 0);
+                string text = $"Zombies: {alive}/{config.RoamingCount}";
+                if (horde > 0)
+                    text += $" | Horde: {horde}";
 
-            InfoPanel.Call("SetPanelAttribute", InfoPanelName, ZombiePanel + "Text", "Content", text);
-            InfoPanel.Call("RefreshPanel", InfoPanelName, ZombiePanel);
+                InfoPanel.Call("SetPanelAttribute", InfoPanelName, ZombiePanel + "Text", "Content", text);
+                InfoPanel.Call("RefreshPanel", InfoPanelName, ZombiePanel);
+            }
+            catch
+            {
+                // Silently ignore if panel was removed
+                infoPanelRegistered = false;
+            }
         }
 
         private void OnPluginLoaded(Plugin plugin)
