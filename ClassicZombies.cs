@@ -72,6 +72,9 @@ namespace Oxide.Plugins
             [JsonProperty("Leader kit name (optional)")]
             public string LeaderKitName = "zombie_leader";
 
+            [JsonProperty("Leader kits (randomly chosen, leave empty to use single LeaderKitName)")]
+            public List<string> LeaderKits = new List<string>();
+
             [JsonProperty("Enable call for help when attacked")]
             public bool EnableCallForHelp = true;
 
@@ -107,6 +110,9 @@ namespace Oxide.Plugins
 
             [JsonProperty("Pack hunting range")]
             public float PackHuntRange = 50f;
+
+            [JsonProperty("Enable random ability modifiers")]
+            public bool EnableAbilityModifiers = false;
 
             [JsonProperty("Speed modifier range (min, max)")]
             public float SpeedModMin = 0.8f;
@@ -949,38 +955,6 @@ namespace Oxide.Plugins
                 hidePos.y = TerrainMeta.HeightMap.GetHeight(hidePos);
                 if (hidePos.y < pos.y - 2f && ShouldUpdateHome(npc, hidePos))
                     NpcSpawn?.Call("ChangeHomePosition", npc, hidePos);
-            }
-        }
-
-            // Find any zombie that is currently close to a player and pull nearby zombies toward that player
-            foreach (var id in roamingZombieIds)
-            {
-                var npc = BasePlayer.FindByID(id);
-                if (npc == null || npc.IsDestroyed) continue;
-
-                BasePlayer target = null;
-                float best = config.PackHuntRange;
-                foreach (var p in BasePlayer.activePlayerList)
-                {
-                    if (!p.IsConnected || p.IsSleeping()) continue;
-                    float d = Vector3.Distance(npc.transform.position, p.transform.position);
-                    if (d < best) { best = d; target = p; }
-                }
-
-                if (target == null) continue;
-
-                // Pull other nearby zombies toward the same target
-                foreach (var otherId in roamingZombieIds)
-                {
-                    if (otherId == id) continue;
-                    var other = BasePlayer.FindByID(otherId);
-                    if (other == null || other.IsDestroyed) continue;
-                    if (Vector3.Distance(other.transform.position, npc.transform.position) > config.PackHuntRange) continue;
-
-                    if (ShouldUpdateHome(other, target.transform.position))
-                        NpcSpawn?.Call("ChangeHomePosition", other, target.transform.position);
-                }
-                break; // one pack focus per tick is enough
             }
         }
 
