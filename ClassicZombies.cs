@@ -558,6 +558,13 @@ namespace Oxide.Plugins
             }
         }
 
+        private void ReportLiveCount()
+        {
+            int alive = GetAliveRoamingCount();
+            int horde = hordeZombieIds.Count + (hordeLeaderId != 0 ? 1 : 0);
+            Puts($"Live count — Roaming: {alive}/{config.RoamingCount} | Horde: {horde}");
+        }
+
         private const string UiPanelName = "ClassicZombiesCountUI";
 
         private string lastUiText = "";
