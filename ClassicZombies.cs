@@ -310,9 +310,6 @@ namespace Oxide.Plugins
             return positions;
         }
 
-        private JObject normalNpcConfig;
-        private JObject leaderNpcConfig;
-
         private void CacheNpcConfigs()
         {
             normalNpcConfig = BuildNpcConfig(false);
