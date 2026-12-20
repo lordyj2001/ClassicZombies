@@ -9,6 +9,7 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using Oxide.Core;
 using Oxide.Core.Plugins;
+using Oxide.Game.Rust.Cui;
 using UnityEngine;
 
 namespace Oxide.Plugins
@@ -142,6 +143,27 @@ namespace Oxide.Plugins
 
             [JsonProperty("On-screen count update interval (seconds)")]
             public float OnScreenCountInterval = 15f;
+
+            [JsonProperty("UI position (AnchorMin)")]
+            public string UiAnchorMin = "0.01 0.95";
+
+            [JsonProperty("UI position (AnchorMax)")]
+            public string UiAnchorMax = "0.18 0.99";
+
+            [JsonProperty("Offset UI if common UI plugins are loaded")]
+            public bool OffsetIfInfoPanelLoaded = true;
+
+            [JsonProperty("UI background color")]
+            public string UiBackgroundColor = "0.1 0.1 0.1 0.7";
+
+            [JsonProperty("UI text color")]
+            public string UiTextColor = "1 1 1 1";
+
+            [JsonProperty("UI text color when horde active")]
+            public string UiHordeTextColor = "1 0.4 0.4 1";
+
+            [JsonProperty("UI fade duration (seconds, 0 = disabled)")]
+            public float UiFadeDuration = 0.2f;
 
             [JsonProperty("Enable sound investigation")]
             public bool EnableSoundInvestigation = true;
@@ -304,6 +326,8 @@ namespace Oxide.Plugins
 
             lastHealth.Clear();
             retreatUntil.Clear();
+            uiCreated = false;
+            lastUiText = "";
 
             hordeUpdateTimer?.Destroy();
             roamingAITimer?.Destroy();
@@ -566,8 +590,28 @@ namespace Oxide.Plugins
         }
 
         private const string UiPanelName = "ClassicZombiesCountUI";
-
+        private const string UiLabelName = "ClassicZombiesCountLabel";
         private string lastUiText = "";
+        private bool uiCreated;
+
+        private string GetUiAnchorMin()
+        {
+            if (!config.OffsetIfInfoPanelLoaded) return config.UiAnchorMin;
+
+            // Common UI plugins that often use the top or bottom edges
+            if (plugins.Exists("InfoPanel") || plugins.Exists("GUIAnnouncements") || plugins.Exists("Notify") || plugins.Exists("ToastNotifications"))
+                return "0.01 0.90";
+            return config.UiAnchorMin;
+        }
+
+        private string GetUiAnchorMax()
+        {
+            if (!config.OffsetIfInfoPanelLoaded) return config.UiAnchorMax;
+
+            if (plugins.Exists("InfoPanel") || plugins.Exists("GUIAnnouncements") || plugins.Exists("Notify") || plugins.Exists("ToastNotifications"))
+                return "0.18 0.94";
+            return config.UiAnchorMax;
+        }
 
         private void UpdateOnScreenCount()
         {
@@ -579,33 +623,53 @@ namespace Oxide.Plugins
             if (horde > 0)
                 text += $" | Horde: {horde}";
 
-            // Skip redraw if the text hasn't changed
-            if (text == lastUiText) return;
+            string color = horde > 0 ? config.UiHordeTextColor : config.UiTextColor;
+
+            if (text == lastUiText && uiCreated) return;
             lastUiText = text;
 
             foreach (var player in BasePlayer.activePlayerList)
             {
                 if (player == null || !player.IsConnected) continue;
-                DrawCountUI(player, text);
+                if (!uiCreated)
+                    CreateCountUI(player);
+                UpdateCountLabel(player, text, color);
             }
+            uiCreated = true;
         }
 
-        private void DrawCountUI(BasePlayer player, string text)
+        private void CreateCountUI(BasePlayer player)
         {
             CuiHelper.DestroyUi(player, UiPanelName);
 
             var container = new CuiElementContainer();
             container.Add(new CuiPanel
             {
-                Image = { Color = "0.1 0.1 0.1 0.7" },
-                RectTransform = { AnchorMin = "0.01 0.95", AnchorMax = "0.18 0.99" }
+                Image = { Color = config.UiBackgroundColor, FadeIn = config.UiFadeDuration },
+                RectTransform = { AnchorMin = GetUiAnchorMin(), AnchorMax = GetUiAnchorMax() },
+                FadeOut = config.UiFadeDuration
             }, "Overlay", UiPanelName);
 
             container.Add(new CuiLabel
             {
-                Text = { Text = text, FontSize = 12, Align = TextAnchor.MiddleCenter, Color = "1 1 1 1" },
+                Text = { Text = "Zombies: ...", FontSize = 12, Align = TextAnchor.MiddleCenter, Color = config.UiTextColor, FadeIn = config.UiFadeDuration },
                 RectTransform = { AnchorMin = "0 0", AnchorMax = "1 1" }
-            }, UiPanelName);
+            }, UiPanelName, UiLabelName);
+
+            CuiHelper.AddUi(player, container);
+        }
+
+        private void UpdateCountLabel(BasePlayer player, string text, string color)
+        {
+            // No fade on updates — only the text/color changes
+            CuiHelper.DestroyUi(player, UiLabelName);
+
+            var container = new CuiElementContainer();
+            container.Add(new CuiLabel
+            {
+                Text = { Text = text, FontSize = 12, Align = TextAnchor.MiddleCenter, Color = color },
+                RectTransform = { AnchorMin = "0 0", AnchorMax = "1 1" }
+            }, UiPanelName, UiLabelName);
 
             CuiHelper.AddUi(player, container);
         }
