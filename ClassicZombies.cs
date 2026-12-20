@@ -1,6 +1,7 @@
 // Reference: Newtonsoft.Json
 // Requires: NpcSpawn
-// Requires: Kits
+// Optional: Kits (for custom loadouts)
+// Optional: InfoPanel (for on-screen zombie counter)
 
 using System;
 using System.Collections.Generic;
@@ -129,8 +130,14 @@ namespace Oxide.Plugins
             [JsonProperty("Redistribute roaming zombies every (seconds, 0 = disabled)")]
             public float RedistributeInterval = 600f;
 
-            [JsonProperty("Respawn dead roaming zombies every (seconds, 0 = disabled)")]
-            public float RespawnInterval = 300f;
+            [JsonProperty("Spawn delay between zombies (seconds)")]
+            public float SpawnDelay = 0.1f;
+
+            [JsonProperty("Enable server performance check before large spawns")]
+            public bool EnablePerformanceCheck = true;
+
+            [JsonProperty("Max frame time (ms) before skipping spawn")]
+            public float MaxFrameTimeMs = 50f;
 
             [JsonProperty("Enable sound investigation")]
             public bool EnableSoundInvestigation = true;
@@ -267,7 +274,33 @@ namespace Oxide.Plugins
                     SpawnZombie(pos);
             }
 
-            Puts($"ClassicZombies loaded (NpcSpawn). Alive roaming: {GetAliveRoamingCount()}/{config.RoamingCount}");
+            // Delay the final count slightly so NpcSpawn has time to finish registering the NPCs
+            timer.Once(1f, () =>
+            {
+                int finalAlive = GetAliveRoamingCount();
+                Puts($"ClassicZombies loaded (NpcSpawn). Alive roaming: {finalAlive}/{config.RoamingCount}");
+            });
+        }
+
+        private void Unload()
+        {
+            // Cleanly hide InfoPanel panel before we disappear
+            if (InfoPanel != null && infoPanelRegistered)
+            {
+                try
+                {
+                    InfoPanel.Call("HidePanel", InfoPanelName, ZombiePanel);
+                }
+                catch { /* InfoPanel may already be unloading */ }
+                infoPanelRegistered = false;
+            }
+
+            SaveData();
+            foreach (var id in roamingZombieIds.Concat(hordeZombieIds).ToList())
+                RemoveZombie(id);
+
+            hordeUpdateTimer?.Destroy();
+            roamingAITimer?.Destroy();
         }
 
         private void RegisterInfoPanel()
@@ -487,19 +520,44 @@ namespace Oxide.Plugins
             return npcId;
         }
 
+        private bool IsServerPerformanceOk()
+        {
+            if (!config.EnablePerformanceCheck) return true;
+            // Unity frame time in ms
+            float frameMs = Time.deltaTime * 1000f;
+            return frameMs < config.MaxFrameTimeMs;
+        }
+
         private void SpawnRoamingZombies(int count)
         {
             if (count <= 0) return;
+            if (!IsServerPerformanceOk())
+            {
+                PrintWarning($"Skipping spawn of {count} zombies – server frame time too high.");
+                return;
+            }
+
             var positions = GetEvenlyDistributedPositions(count);
             int spawned = 0;
+            float delay = 0f;
+
             foreach (var pos in positions)
             {
-                if (SpawnZombie(pos) != 0)
-                    spawned++;
+                var p = pos;
+                timer.Once(delay, () =>
+                {
+                    if (SpawnZombie(p) != 0)
+                        spawned++;
+                });
+                delay += config.SpawnDelay;
             }
-            if (spawned > 0)
-                SaveData();
-            Puts($"Spawned {spawned}/{count} roaming zombies.");
+
+            timer.Once(delay + 0.5f, () =>
+            {
+                if (spawned > 0)
+                    SaveData();
+                Puts($"Spawned {spawned}/{count} roaming zombies (staggered).");
+            });
         }
 
         private void RedistributeRoamingZombies()
