@@ -173,7 +173,6 @@ namespace Oxide.Plugins
 
             CacheNpcConfigs();
 
-            timer.Every(config.RoamInterval, RoamZombies);
             timer.Every(config.HordeCheckInterval, CheckMonthlyHorde);
             roamingAITimer = timer.Every(config.AIUpdateInterval, UpdateSimpleAI);
 
