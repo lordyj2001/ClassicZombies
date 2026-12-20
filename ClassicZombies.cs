@@ -126,6 +126,9 @@ namespace Oxide.Plugins
             [JsonProperty("Retreat duration (seconds)")]
             public float RetreatDuration = 15f;
 
+            [JsonProperty("Horde formation tightness (meters)")]
+            public float HordeFormationDistance = 12f;
+
             [JsonProperty("Minimum distance before home position update (meters)")]
             public float MinHomeUpdateDistance = 15f;
 
