@@ -2,6 +2,8 @@
 
 Oxide/uMod plugin for Rust that adds classic zombies using the **NpcSpawn** API.
 
+**License:** MIT
+
 ## Features
 - Roaming zombies evenly distributed across the map
 - Monthly / end-of-month large horde (with difficulty scaling)
@@ -27,6 +29,8 @@ Oxide/uMod plugin for Rust that adds classic zombies using the **NpcSpawn** API.
 - Staggered spawning and performance checks
 - Fully configurable via JSON
 - Admin commands log to the server console
+- Lang API support for messages
+- Permission-based admin commands
 
 ## Requirements
 - [NpcSpawn](https://codefling.com/extensions/npc-spawn) (Codefling) — required
@@ -36,6 +40,11 @@ Oxide/uMod plugin for Rust that adds classic zombies using the **NpcSpawn** API.
 1. Place `ClassicZombies.cs` in `oxide/plugins/`
 2. Create a kit named `zombie` (and optionally `zombie_leader`)
 3. Reload: `oxide.reload ClassicZombies`
+
+## Permissions
+- `classiczombies.admin` — Required to use `/zombie` commands (admins also have access)
+
+Grant with: `oxide.grant user <name or id> classiczombies.admin`
 
 ## Commands
 - `/zombie` - Show live count (roaming + horde)
@@ -179,3 +188,4 @@ Edit `oxide/config/ClassicZombies.json` then use `/zombie reload` (or `oxide.rel
 - Staggered spawning and the frame-time check help with large zombie counts.
 - Kit personalities and random modifiers are applied at spawn/respawn time.
 - Call-for-help and pack hunting only affect your zombies, not vanilla scientists.
+- Messages use the Lang API and can be translated.
