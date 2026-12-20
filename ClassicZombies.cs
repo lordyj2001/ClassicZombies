@@ -629,6 +629,7 @@ namespace Oxide.Plugins
             if (roamingZombieIds.Count == 0) return;
 
             var positions = GetEvenlyDistributedPositions(roamingZombieIds.Count);
+            int moved = 0;
             int i = 0;
             foreach (var id in roamingZombieIds.ToList())
             {
@@ -639,10 +640,14 @@ namespace Oxide.Plugins
                     continue;
                 }
                 if (i < positions.Count && ShouldUpdateHome(npc, positions[i]))
+                {
                     NpcSpawn?.Call("ChangeHomePosition", npc, positions[i]);
+                    moved++;
+                }
                 i++;
             }
-            Puts($"Redistributed {roamingZombieIds.Count} roaming zombies to new positions.");
+            if (moved > 0)
+                Puts($"Redistributed {moved} roaming zombies to new positions.");
         }
 
         // Returns how many tracked roaming zombies are actually alive and cleans the list
@@ -658,9 +663,9 @@ namespace Oxide.Plugins
                 else
                     toRemove.Add(id);
             }
-            // Only clean the list if we actually found some living ones
-            // (avoids wiping the list if NpcSpawn hasn't finished registering yet)
-            if (alive > 0 && toRemove.Count > 0)
+            // Only remove confirmed-dead IDs if we found some living ones
+            // This prevents wiping the list when NpcSpawn hasn't finished registering
+            if (alive > 0)
             {
                 foreach (var id in toRemove)
                     roamingZombieIds.Remove(id);
@@ -671,13 +676,17 @@ namespace Oxide.Plugins
         // Called periodically to replace any missing roaming zombies
         private void RespawnDeadZombies()
         {
-            int alive = GetAliveRoamingCount();
-            int needed = config.RoamingCount - alive;
-            if (needed <= 0)
+            // Use tracked count first; only clean if we have evidence some are dead
+            int tracked = roamingZombieIds.Count;
+            if (tracked >= config.RoamingCount)
             {
-                // Count is already at or above target — do nothing
+                // Already at or above target — do nothing
                 return;
             }
+
+            int alive = GetAliveRoamingCount();
+            int needed = config.RoamingCount - alive;
+            if (needed <= 0) return;
 
             var positions = GetEvenlyDistributedPositions(needed);
             int spawned = 0;
@@ -689,7 +698,7 @@ namespace Oxide.Plugins
 
             if (spawned > 0)
             {
-                Puts($"Respawned {spawned} roaming zombies. Alive now: {GetAliveRoamingCount()}/{config.RoamingCount}");
+                Puts($"Filled {spawned} missing roaming zombies. Alive now: {GetAliveRoamingCount()}/{config.RoamingCount}");
                 SaveData();
             }
         }
