@@ -274,6 +274,9 @@ namespace Oxide.Plugins
         {
             if (InfoPanel == null || infoPanelRegistered) return;
 
+            // Tell InfoPanel about our panel names first
+            InfoPanel.Call("SendPanelInfo", InfoPanelName, new List<string> { ZombiePanel });
+
             string panelJson = @"{
                 ""Autoload"": true,
                 ""Available"": true,
@@ -292,12 +295,18 @@ namespace Oxide.Plugins
                 }
             }";
 
-            InfoPanel.Call("PanelRegister", InfoPanelName, ZombiePanel, panelJson);
-            InfoPanel.Call("ShowPanel", InfoPanelName, ZombiePanel);
-            infoPanelRegistered = true;
-
-            timer.Every(10f, UpdateInfoPanel);
-            Puts("InfoPanel zombie counter registered.");
+            object result = InfoPanel.Call("PanelRegister", InfoPanelName, ZombiePanel, panelJson);
+            if (result is bool success && success)
+            {
+                InfoPanel.Call("ShowPanel", InfoPanelName, ZombiePanel);
+                infoPanelRegistered = true;
+                timer.Every(10f, UpdateInfoPanel);
+                Puts("InfoPanel zombie counter registered successfully.");
+            }
+            else
+            {
+                PrintWarning("InfoPanel PanelRegister failed. Check InfoPanel config.");
+            }
         }
 
         private void UpdateInfoPanel()
