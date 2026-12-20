@@ -17,8 +17,12 @@ namespace Oxide.Plugins
     [Description("Classic zombies using NpcSpawn. Roam the map and form a monthly horde. Requires NpcSpawn and Kits.")]
     class ClassicZombies : RustPlugin
     {
-        [PluginReference] private Plugin NpcSpawn;
-        [PluginReference] private Plugin Kits;
+        // Injected by Oxide. NpcSpawn is required; Kits is optional.
+        [PluginReference]
+        private Plugin NpcSpawn;
+
+        [PluginReference]
+        private Plugin Kits;
 
         // --- Data & tracking ---
         private const string DataFileName = "ClassicZombies";
@@ -164,6 +168,9 @@ namespace Oxide.Plugins
             [JsonProperty("Trigger horde after this many player deaths (0 = disabled)")]
             public int TriggerHordeAfterDeaths = 5;
 
+            [JsonProperty("Night-only dynamic triggers")]
+            public bool NightOnlyTriggers = false;
+
             [JsonProperty("Enable Halloween event (end of October)")]
             public bool EnableHalloweenEvent = true;
 
@@ -206,14 +213,17 @@ namespace Oxide.Plugins
 
         private void OnServerInitialized()
         {
+            // Dependency injection check
             if (NpcSpawn == null)
             {
-                PrintError("NpcSpawn plugin is required! Download it from Codefling and load it first.");
+                PrintError("NpcSpawn plugin is required! Download it from Codefling (NpcSpawn) and load it first.");
                 return;
             }
 
             if (Kits == null)
-                PrintWarning("Kits plugin not found. Zombies will use NpcSpawn default loadouts.");
+                PrintWarning("Kits plugin not found. Zombies will use NpcSpawn default loadouts (no custom kit).");
+            else
+                Puts("Kits plugin found – custom kits will be applied.");
 
             CacheNpcConfigs();
 
