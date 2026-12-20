@@ -15,8 +15,15 @@ Oxide/uMod plugin for Rust that adds classic zombies using the **NpcSpawn** API.
 - Per-player damage scaling
 - Automatic respawn of dead roaming zombies
 - Dynamic redistribution of spawn points
+- **Multiple kits with random selection**
+- **Kit personalities** (Runner / Tank)
+- **Random ability modifiers** (speed, health, damage)
+- **Call for help** when a zombie is attacked (with sound)
+- **Pack hunting** (zombies converge on a shared target)
+- **Night-time aggression boost**
+- **Daylight hiding** (optional)
 - **Live zombie count** (chat command + optional console reports)
-- **On-screen CUI counter** (optional, optimized)
+- **On-screen CUI counter** (configurable position, colors, fade)
 - Staggered spawning and performance checks
 - Fully configurable via JSON
 - Admin commands log to the server console
@@ -42,19 +49,22 @@ All commands also write their result to the server console/logs.
 ## Live Count & On-Screen Display
 - `/zombie` (no arguments) shows the current count in chat and the console.
 - Optional console reports: set `Show live count in console every (seconds, 0 = disabled)`.
-- Optional on-screen CUI panel (top-left): controlled by `Show on-screen zombie count (CUI)` and `On-screen count update interval (seconds)`. The UI only redraws when the count changes.
+- Optional on-screen CUI panel: position, colors, fade, and update interval are configurable. The UI only redraws when the count changes.
+- Automatically offsets if common UI plugins (InfoPanel, GUIAnnouncements, etc.) are loaded.
 
 ## Configuration Help
 
 Edit `oxide/config/ClassicZombies.json` then use `/zombie reload` (or `oxide.reload ClassicZombies`).
 
-### Core
+### Core & Kits
 | Option | Default | Description |
 |--------|---------|-------------|
 | Number of roaming zombies | 20 | How many normal zombies roam the map |
 | Monthly horde size | 50 | Base size of the monthly/end-of-month horde |
-| Zombie kit name | zombie | Kit applied to normal zombies |
-| Leader kit name | zombie_leader | Kit applied to horde leaders (optional) |
+| Zombie kit name | zombie | Fallback kit for normal zombies |
+| Zombie kits (randomly chosen) | [] | List of kits; one is chosen at random per spawn |
+| Leader kit name | zombie_leader | Fallback kit for leaders |
+| Leader kits (randomly chosen) | [] | List of kits for leaders |
 
 ### Timing & Performance
 | Option | Default | Description |
@@ -70,6 +80,17 @@ Edit `oxide/config/ClassicZombies.json` then use `/zombie reload` (or `oxide.rel
 | Show live count in console every (seconds, 0 = disabled) | 0 | Periodic console report |
 | Show on-screen zombie count (CUI) | true | On-screen counter |
 | On-screen count update interval (seconds) | 15 | How often the CUI is checked |
+
+### On-Screen UI
+| Option | Default | Description |
+|--------|---------|-------------|
+| UI position (AnchorMin) | 0.01 0.95 | Top-left anchor |
+| UI position (AnchorMax) | 0.18 0.99 | Bottom-right anchor |
+| Offset UI if common UI plugins are loaded | true | Shifts the panel to avoid overlap |
+| UI background color | 0.1 0.1 0.1 0.7 | Panel background |
+| UI text color | 1 1 1 1 | Normal text color |
+| UI text color when horde active | 1 0.4 0.4 1 | Text color during a horde |
+| UI fade duration (seconds, 0 = disabled) | 0.2 | Fade-in on first show |
 
 ### Stats & AI
 | Option | Default | Description |
@@ -102,6 +123,26 @@ Edit `oxide/config/ClassicZombies.json` then use `/zombie reload` (or `oxide.rel
 | Apply radiation damage on zombie hit | true | Adds radiation on hit |
 | Radiation amount per hit | 5 | Radiation added per hit |
 | Chance of one-shot from behind (0-1) | 0.01 | 1% chance of instant kill from behind |
+| Enable call for help when attacked | true | Nearby zombies are pulled toward the threat |
+| Call for help range | 40 | Range of the call |
+| Call for help sound (effect prefab) | howl.prefab | Sound played when calling |
+| Enable pack hunting | true | Zombies converge on a shared target |
+| Pack hunting range | 50 | Range for pack hunting |
+| Enable daylight hiding | false | Zombies prefer lower ground during the day |
+
+### Kit Personalities & Modifiers
+| Option | Default | Description |
+|--------|---------|-------------|
+| Enable kit personalities (runner/tank) | true | Special stats for runner/tank kits |
+| Runner kit names (faster, weaker) | ["zombie_runner"] | Kits that get speed boost, less health/damage |
+| Tank kit names (slower, tougher) | ["zombie_tank"] | Kits that get more health, less speed |
+| Enable random ability modifiers | false | Random speed/health/damage variation |
+| Speed modifier range min / max | 0.8 / 1.3 | Random speed multiplier |
+| Health modifier range min / max | 0.7 / 1.5 | Random health multiplier |
+| Damage modifier range min / max | 0.8 / 1.4 | Random damage multiplier |
+| Enable night aggression boost | true | Stronger at night |
+| Night speed multiplier | 1.25 | Speed boost at night |
+| Night damage multiplier | 1.3 | Damage boost at night |
 
 ### Difficulty Scaling
 | Option | Default | Description |
@@ -136,3 +177,5 @@ Edit `oxide/config/ClassicZombies.json` then use `/zombie reload` (or `oxide.rel
 - Respawn and redistribute only affect roaming zombies, not the horde.
 - On-screen CUI only redraws when the count changes (low performance impact).
 - Staggered spawning and the frame-time check help with large zombie counts.
+- Kit personalities and random modifiers are applied at spawn/respawn time.
+- Call-for-help and pack hunting only affect your zombies, not vanilla scientists.
