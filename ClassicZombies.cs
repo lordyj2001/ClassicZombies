@@ -17,9 +17,12 @@ namespace Oxide.Plugins
     [Description("Classic zombies using NpcSpawn. Roam the map and form a monthly horde. Requires NpcSpawn and Kits.")]
     class ClassicZombies : RustPlugin
     {
-        // Injected by Oxide. NpcSpawn is required; Kits is optional.
+        // Injected by Oxide. NpcSpawn is required; Kits and InfoPanel are optional.
         [PluginReference]
         private Plugin NpcSpawn;
+
+        [PluginReference]
+        private Plugin Kits;
 
         [PluginReference]
         private Plugin InfoPanel;
