@@ -302,11 +302,15 @@ namespace Oxide.Plugins
                 SpawnRoamingZombies(needed);
             }
 
-            // Longer delay so staggered spawns finish and NpcSpawn registers them
-            timer.Once(Mathf.Max(5f, needed * config.SpawnDelay + 2f), () =>
+            // Longer delay so staggered spawns finish and NpcSpawn fully registers them
+            float wait = Mathf.Max(10f, needed * config.SpawnDelay + 5f);
+            timer.Once(wait, () =>
             {
-                int finalAlive = GetAliveRoamingCount();
-                Puts($"ClassicZombies ready. Alive roaming: {finalAlive}/{config.RoamingCount}");
+                int tracked = roamingZombieIds.Count;
+                int alive = GetAliveRoamingCount();
+                Puts($"ClassicZombies ready. Tracked: {tracked} | Alive: {alive}/{config.RoamingCount}");
+                if (alive == 0 && tracked > 0)
+                    PrintWarning("Zombies were spawned but none are currently alive/findable. Check NpcSpawn logs or kit configuration.");
             });
         }
 
@@ -548,12 +552,14 @@ namespace Oxide.Plugins
                 else
                     toRemove.Add(id);
             }
-            if (toRemove.Count > 0)
+            // Only clean the list if we actually found some living ones
+            // (avoids wiping the list if NpcSpawn hasn't finished registering yet)
+            if (alive > 0 && toRemove.Count > 0)
             {
                 foreach (var id in toRemove)
                     roamingZombieIds.Remove(id);
             }
-            return alive;
+            return alive > 0 ? alive : roamingZombieIds.Count;
         }
 
         // Called periodically to replace any missing roaming zombies
