@@ -134,6 +134,15 @@ namespace Oxide.Plugins
             [JsonProperty("Max frame time (ms) before skipping spawn")]
             public float MaxFrameTimeMs = 50f;
 
+            [JsonProperty("Show live count in console every (seconds, 0 = disabled)")]
+            public float LiveCountInterval = 0f;
+
+            [JsonProperty("Show on-screen zombie count (CUI)")]
+            public bool ShowOnScreenCount = true;
+
+            [JsonProperty("On-screen count update interval (seconds)")]
+            public float OnScreenCountInterval = 15f;
+
             [JsonProperty("Enable sound investigation")]
             public bool EnableSoundInvestigation = true;
 
@@ -256,6 +265,12 @@ namespace Oxide.Plugins
             if (config.RespawnInterval > 0)
                 timer.Every(config.RespawnInterval, RespawnDeadZombies);
 
+            if (config.LiveCountInterval > 0)
+                timer.Every(config.LiveCountInterval, ReportLiveCount);
+
+            if (config.ShowOnScreenCount)
+                timer.Every(config.OnScreenCountInterval, UpdateOnScreenCount);
+
             // Only fill up to the configured count; do not wipe living zombies on every load
             int alive = GetAliveRoamingCount();
             int needed = config.RoamingCount - alive;
@@ -275,9 +290,20 @@ namespace Oxide.Plugins
 
         private void Unload()
         {
+            foreach (var player in BasePlayer.activePlayerList)
+                CuiHelper.DestroyUi(player, UiPanelName);
+
             SaveData();
-            foreach (var id in roamingZombieIds.Concat(hordeZombieIds).ToList())
+
+            // Avoid Concat().ToList() allocation
+            tempIdList.Clear();
+            tempIdList.AddRange(roamingZombieIds);
+            tempIdList.AddRange(hordeZombieIds);
+            foreach (var id in tempIdList)
                 RemoveZombie(id);
+
+            lastHealth.Clear();
+            retreatUntil.Clear();
 
             hordeUpdateTimer?.Destroy();
             roamingAITimer?.Destroy();
@@ -291,7 +317,10 @@ namespace Oxide.Plugins
 
         private void SaveData()
         {
-            storedData.ActiveZombieIds = roamingZombieIds.Concat(hordeZombieIds).ToList();
+            tempIdList.Clear();
+            tempIdList.AddRange(roamingZombieIds);
+            tempIdList.AddRange(hordeZombieIds);
+            storedData.ActiveZombieIds = new List<ulong>(tempIdList);
             Interface.Oxide.DataFileSystem.WriteObject(DataFileName, storedData);
         }
 
@@ -529,23 +558,84 @@ namespace Oxide.Plugins
             }
         }
 
+        private const string UiPanelName = "ClassicZombiesCountUI";
+
+        private string lastUiText = "";
+
+        private void UpdateOnScreenCount()
+        {
+            if (!config.ShowOnScreenCount) return;
+
+            int alive = GetAliveRoamingCount();
+            int horde = hordeZombieIds.Count + (hordeLeaderId != 0 ? 1 : 0);
+            string text = $"Zombies: {alive}/{config.RoamingCount}";
+            if (horde > 0)
+                text += $" | Horde: {horde}";
+
+            // Skip redraw if the text hasn't changed
+            if (text == lastUiText) return;
+            lastUiText = text;
+
+            foreach (var player in BasePlayer.activePlayerList)
+            {
+                if (player == null || !player.IsConnected) continue;
+                DrawCountUI(player, text);
+            }
+        }
+
+        private void DrawCountUI(BasePlayer player, string text)
+        {
+            CuiHelper.DestroyUi(player, UiPanelName);
+
+            var container = new CuiElementContainer();
+            container.Add(new CuiPanel
+            {
+                Image = { Color = "0.1 0.1 0.1 0.7" },
+                RectTransform = { AnchorMin = "0.01 0.95", AnchorMax = "0.18 0.99" }
+            }, "Overlay", UiPanelName);
+
+            container.Add(new CuiLabel
+            {
+                Text = { Text = text, FontSize = 12, Align = TextAnchor.MiddleCenter, Color = "1 1 1 1" },
+                RectTransform = { AnchorMin = "0 0", AnchorMax = "1 1" }
+            }, UiPanelName);
+
+            CuiHelper.AddUi(player, container);
+        }
+
+        private void OnPlayerConnected(BasePlayer player)
+        {
+            if (config.ShowOnScreenCount)
+                timer.Once(2f, () => UpdateOnScreenCount());
+        }
+
+        private void OnPlayerDisconnected(BasePlayer player)
+        {
+            CuiHelper.DestroyUi(player, UiPanelName);
+        }
+
         private void OnEntityDeath(BaseCombatEntity entity, HitInfo info)
         {
             var npc = entity as BasePlayer;
             if (npc == null || !npc.IsNpc) return;
 
-            if (roamingZombieIds.Contains(npc.userID))
+            ulong id = npc.userID;
+            if (roamingZombieIds.Contains(id))
             {
-                roamingZombieIds.Remove(npc.userID);
+                roamingZombieIds.Remove(id);
             }
-            else if (hordeZombieIds.Contains(npc.userID))
+            else if (hordeZombieIds.Contains(id))
             {
-                hordeZombieIds.Remove(npc.userID);
+                hordeZombieIds.Remove(id);
             }
-            else if (npc.userID == hordeLeaderId)
+            else if (id == hordeLeaderId)
             {
                 hordeLeaderId = 0;
             }
+
+            // Clean tracking dictionaries to prevent growth
+            lastHealth.Remove(id);
+            retreatUntil.Remove(id);
         }
 
         private void OnPlayerDeath(BasePlayer player, HitInfo info)
@@ -915,7 +1005,11 @@ namespace Oxide.Plugins
 
             if (args.Length == 0)
             {
-                player.ChatMessage("Usage: /zombie spawn [count] | /zombie horde | /zombie clear | /zombie reload");
+                int alive = GetAliveRoamingCount();
+                int horde = hordeZombieIds.Count + (hordeLeaderId != 0 ? 1 : 0);
+                string status = $"Zombies: {alive}/{config.RoamingCount} | Horde: {horde}";
+                player.ChatMessage(status);
+                Puts($"[ClassicZombies] {player.displayName} checked status: {status}");
                 return;
             }
 
