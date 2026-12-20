@@ -22,7 +22,11 @@ namespace Oxide.Plugins
         private Plugin NpcSpawn;
 
         [PluginReference]
-        private Plugin Kits;
+        private Plugin InfoPanel;
+
+        private const string InfoPanelName = "ClassicZombies";
+        private const string ZombiePanel = "ZombieCountPanel";
+        private bool infoPanelRegistered;
 
         // --- Data & tracking ---
         private const string DataFileName = "ClassicZombies";
@@ -238,6 +242,9 @@ namespace Oxide.Plugins
 
             CacheNpcConfigs();
 
+            if (InfoPanel != null)
+                RegisterInfoPanel();
+
             timer.Every(config.HordeCheckInterval, CheckMonthlyHorde);
             roamingAITimer = timer.Every(config.AIUpdateInterval, UpdateSimpleAI);
 
@@ -260,13 +267,54 @@ namespace Oxide.Plugins
             Puts($"ClassicZombies loaded (NpcSpawn). Alive roaming: {GetAliveRoamingCount()}/{config.RoamingCount}");
         }
 
-        private void Unload()
+        private void RegisterInfoPanel()
         {
-            SaveData();
-            foreach (var id in roamingZombieIds.Concat(hordeZombieIds).ToList())
-                RemoveZombie(id);
-            hordeUpdateTimer?.Destroy();
-            roamingAITimer?.Destroy();
+            if (InfoPanel == null || infoPanelRegistered) return;
+
+            string panelJson = @"{
+                ""Autoload"": true,
+                ""Available"": true,
+                ""Dock"": ""BottomPanel"",
+                ""AnchorX"": ""Left"",
+                ""AnchorY"": ""Bottom"",
+                ""Width"": 0.12,
+                ""Height"": 0.9,
+                ""Margin"": ""0 0.005 0 0.005"",
+                ""Order"": 10,
+                ""Text"": {
+                    ""Content"": ""Zombies: 0"",
+                    ""FontSize"": 12,
+                    ""FontColor"": ""1 1 1 1"",
+                    ""Align"": ""MiddleCenter""
+                }
+            }";
+
+            InfoPanel.Call("PanelRegister", InfoPanelName, ZombiePanel, panelJson);
+            InfoPanel.Call("ShowPanel", InfoPanelName, ZombiePanel);
+            infoPanelRegistered = true;
+
+            timer.Every(10f, UpdateInfoPanel);
+            Puts("InfoPanel zombie counter registered.");
+        }
+
+        private void UpdateInfoPanel()
+        {
+            if (InfoPanel == null || !infoPanelRegistered) return;
+
+            int alive = GetAliveRoamingCount();
+            int horde = hordeZombieIds.Count + (hordeLeaderId != 0 ? 1 : 0);
+            string text = $"Zombies: {alive}/{config.RoamingCount}";
+            if (horde > 0)
+                text += $" | Horde: {horde}";
+
+            InfoPanel.Call("SetPanelAttribute", InfoPanelName, ZombiePanel + "Text", "Content", text);
+            InfoPanel.Call("RefreshPanel", InfoPanelName, ZombiePanel);
+        }
+
+        private void OnPluginLoaded(Plugin plugin)
+        {
+            if (plugin?.Title == "InfoPanel")
+                RegisterInfoPanel();
         }
 
         private void LoadData()
@@ -885,26 +933,36 @@ namespace Oxide.Plugins
                 case "spawn":
                     int count = args.Length > 1 && int.TryParse(args[1], out int c) ? c : 5;
                     SpawnRoamingZombies(count);
-                    player.ChatMessage($"Spawned {count} roaming zombies.");
+                    string spawnMsg = $"Spawned {count} roaming zombies.";
+                    player.ChatMessage(spawnMsg);
+                    Puts($"[ClassicZombies] {player.displayName}: {spawnMsg}");
                     break;
                 case "horde":
                     StartMonthlyHorde(true);
-                    player.ChatMessage("Forced monthly horde.");
+                    string hordeMsg = "Forced monthly horde.";
+                    player.ChatMessage(hordeMsg);
+                    Puts($"[ClassicZombies] {player.displayName}: {hordeMsg}");
                     break;
                 case "clear":
                     foreach (var id in roamingZombieIds.Concat(hordeZombieIds).ToList())
                         RemoveZombie(id);
                     roamingZombieIds.Clear();
                     hordeZombieIds.Clear();
-                    player.ChatMessage("All zombies cleared.");
+                    string clearMsg = "All zombies cleared.";
+                    player.ChatMessage(clearMsg);
+                    Puts($"[ClassicZombies] {player.displayName}: {clearMsg}");
                     break;
                 case "reload":
                     LoadConfig();
+                    CacheNpcConfigs();
                     foreach (var id in roamingZombieIds.ToList())
                         RemoveZombie(id);
                     roamingZombieIds.Clear();
                     SpawnRoamingZombies(config.RoamingCount);
-                    player.ChatMessage($"Config reloaded. Spawned {config.RoamingCount} roaming zombies.");
+                    int alive = GetAliveRoamingCount();
+                    string reloadMsg = $"Config reloaded. Spawned {config.RoamingCount} roaming zombies. Alive: {alive}/{config.RoamingCount}";
+                    player.ChatMessage(reloadMsg);
+                    Puts($"[ClassicZombies] {player.displayName}: {reloadMsg}");
                     break;
             }
         }
