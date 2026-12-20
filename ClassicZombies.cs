@@ -20,17 +20,25 @@ namespace Oxide.Plugins
         [PluginReference] private Plugin NpcSpawn;
         [PluginReference] private Plugin Kits;
 
+        // --- Data & tracking ---
         private const string DataFileName = "ClassicZombies";
 
         private StoredData storedData;
-        private List<ulong> roamingZombieIds = new List<ulong>();
-        private List<ulong> hordeZombieIds = new List<ulong>();
-        private ulong hordeLeaderId;
-        private bool hordeActive;
+        private List<ulong> roamingZombieIds = new List<ulong>();   // Living roaming zombies
+        private List<ulong> hordeZombieIds = new List<ulong>();     // Living horde followers
+        private ulong hordeLeaderId;                                // Current horde leader userID
+        private bool hordeActive;                                   // True while monthly horde is running
         private Timer hordeUpdateTimer;
         private Timer roamingAITimer;
-        private Dictionary<ulong, float> lastHealth = new Dictionary<ulong, float>();
-        private Dictionary<ulong, float> retreatUntil = new Dictionary<ulong, float>();
+        // Reusable lists to reduce GC pressure in hot paths
+        private readonly List<ulong> tempIdList = new List<ulong>(64);
+        private readonly List<BasePlayer> tempPlayerList = new List<BasePlayer>(32);
+        private int recentPlayerDeaths;
+        private float lastDeathReset;
+
+        // Cached NpcSpawn configs (built once on load)
+        private JObject normalNpcConfig;
+        private JObject leaderNpcConfig;
 
         private class StoredData
         {
@@ -138,8 +146,41 @@ namespace Oxide.Plugins
             [JsonProperty("Radiation amount per hit")]
             public float RadiationPerHit = 5f;
 
-            [JsonProperty("Chance of one-shot from behind (0-1)")]
-            public float OneShotFromBehindChance = 0.01f;
+            [JsonProperty("Horde difficulty scale per online player")]
+            public float HordeScalePerPlayer = 0.15f;
+
+            [JsonProperty("Horde difficulty scale per month (0 = disabled)")]
+            public float HordeScalePerMonth = 0.05f;
+
+            [JsonProperty("Damage scale per online player")]
+            public float DamageScalePerPlayer = 0.1f;
+
+            [JsonProperty("Enable dynamic event triggers")]
+            public bool EnableDynamicTriggers = true;
+
+            [JsonProperty("Trigger horde when online players reach")]
+            public int TriggerHordeAtPlayers = 8;
+
+            [JsonProperty("Trigger horde after this many player deaths (0 = disabled)")]
+            public int TriggerHordeAfterDeaths = 5;
+
+            [JsonProperty("Enable Halloween event (end of October)")]
+            public bool EnableHalloweenEvent = true;
+
+            [JsonProperty("Halloween horde size multiplier")]
+            public float HalloweenHordeMultiplier = 2f;
+
+            [JsonProperty("Halloween extra leaders")]
+            public int HalloweenExtraLeaders = 2;
+
+            [JsonProperty("Halloween radiation multiplier")]
+            public float HalloweenRadiationMultiplier = 2f;
+
+            [JsonProperty("Halloween speed multiplier")]
+            public float HalloweenSpeedMultiplier = 1.3f;
+
+            [JsonProperty("Halloween one-shot chance bonus")]
+            public float HalloweenOneShotBonus = 0.02f;
         }
 
         protected override void LoadDefaultConfig() => config = new Configuration();
@@ -186,15 +227,7 @@ namespace Oxide.Plugins
                 timer.Every(config.RespawnInterval, RespawnDeadZombies);
 
             // Only fill up to the configured count; do not wipe living zombies on every load
-            int alive = 0;
-            foreach (var id in roamingZombieIds.ToList())
-            {
-                var npc = BasePlayer.FindByID(id);
-                if (npc == null || npc.IsDestroyed)
-                    roamingZombieIds.Remove(id);
-                else
-                    alive++;
-            }
+            int alive = GetAliveRoamingCount();
             int needed = config.RoamingCount - alive;
             if (needed > 0)
             {
@@ -203,7 +236,7 @@ namespace Oxide.Plugins
                     SpawnZombie(pos);
             }
 
-            Puts($"ClassicZombies loaded (NpcSpawn). {roamingZombieIds.Count} roaming zombies.");
+            Puts($"ClassicZombies loaded (NpcSpawn). Alive roaming: {GetAliveRoamingCount()}/{config.RoamingCount}");
         }
 
         private void Unload()
@@ -236,9 +269,10 @@ namespace Oxide.Plugins
             return new Vector3(x, y + 1f, z);
         }
 
+        // Generates roughly even positions across the map, skipping water
         private List<Vector3> GetEvenlyDistributedPositions(int count)
         {
-            var positions = new List<Vector3>();
+            var positions = new List<Vector3>(count);
             if (count <= 0) return positions;
 
             float mapSize = TerrainMeta.Size.x;
@@ -250,13 +284,29 @@ namespace Oxide.Plugins
             {
                 int gx = i % grid;
                 int gz = i / grid;
-                float x = -half + (gx + 0.5f) * cell + UnityEngine.Random.Range(-cell * 0.3f, cell * 0.3f);
-                float z = -half + (gz + 0.5f) * cell + UnityEngine.Random.Range(-cell * 0.3f, cell * 0.3f);
-                x = Mathf.Clamp(x, -half + 10f, half - 10f);
-                z = Mathf.Clamp(z, -half + 10f, half - 10f);
-                float y = TerrainMeta.HeightMap.GetHeight(new Vector3(x, 0, z));
+                float x = -half + (gx + 0.5f) * cell + UnityEngine.Random.Range(-cell * 0.25f, cell * 0.25f);
+                float z = -half + (gz + 0.5f) * cell + UnityEngine.Random.Range(-cell * 0.25f, cell * 0.25f);
+                x = Mathf.Clamp(x, -half + 15f, half - 15f);
+                z = Mathf.Clamp(z, -half + 15f, half - 15f);
+
+                var pos = new Vector3(x, 0f, z);
+                float y = TerrainMeta.HeightMap.GetHeight(pos);
+                // Skip deep water / invalid ground
+                if (y < 0.5f) continue;
+
                 positions.Add(new Vector3(x, y + 1f, z));
             }
+
+            // If we skipped some, fill the remainder with safe random spots
+            int safety = 0;
+            while (positions.Count < count && safety < count * 3)
+            {
+                var fallback = GetRandomPosition();
+                if (fallback.y > 1.5f)
+                    positions.Add(fallback);
+                safety++;
+            }
+
             return positions;
         }
 
@@ -305,9 +355,12 @@ namespace Oxide.Plugins
             };
         }
 
+        // Spawns a single zombie via NpcSpawn. Returns the userID or 0 on failure.
+        // Spawns a single zombie via NpcSpawn. Returns the userID or 0 on failure.
         private ulong SpawnZombie(Vector3 position, bool isHorde = false, bool isLeader = false)
         {
             if (NpcSpawn == null) return 0;
+            if (position.y < 1f) return 0; // reject bad positions early
 
             var configJson = isLeader ? leaderNpcConfig : normalNpcConfig;
             if (configJson == null)
@@ -317,28 +370,20 @@ namespace Oxide.Plugins
             }
 
             object result = NpcSpawn.Call("SpawnNpc", position, configJson);
-            if (result == null)
-            {
-                PrintWarning("NpcSpawn.SpawnNpc returned null at " + position);
-                return 0;
-            }
+            if (result == null) return 0;
 
             var npc = result as BasePlayer;
-            if (npc == null || npc.IsDestroyed)
-            {
-                PrintWarning("SpawnNpc did not return a valid BasePlayer.");
-                return 0;
-            }
+            if (npc == null || npc.IsDestroyed || !npc.IsAlive()) return 0;
 
             ulong npcId = npc.userID;
             if (isHorde)
             {
                 if (isLeader)
                     hordeLeaderId = npcId;
-                else
+                else if (!hordeZombieIds.Contains(npcId))
                     hordeZombieIds.Add(npcId);
             }
-            else
+            else if (!roamingZombieIds.Contains(npcId))
                 roamingZombieIds.Add(npcId);
 
             return npcId;
@@ -380,35 +425,51 @@ namespace Oxide.Plugins
             Puts($"Redistributed {roamingZombieIds.Count} roaming zombies to new positions.");
         }
 
+        // Returns how many tracked roaming zombies are actually alive and cleans the list
+        private int GetAliveRoamingCount()
+        {
+            int alive = 0;
+            var toRemove = new List<ulong>();
+            foreach (var id in roamingZombieIds)
+            {
+                var npc = BasePlayer.FindByID(id);
+                if (npc != null && !npc.IsDestroyed && npc.IsAlive())
+                    alive++;
+                else
+                    toRemove.Add(id);
+            }
+            if (toRemove.Count > 0)
+            {
+                foreach (var id in toRemove)
+                    roamingZombieIds.Remove(id);
+            }
+            return alive;
+        }
+
+        // Called periodically to replace any missing roaming zombies
         private void RespawnDeadZombies()
         {
-            // OnEntityDeath already removes dead zombies, so the list only contains living ones
-            // (plus any that died without the hook firing). Quick cleanup of any stragglers.
-            if (roamingZombieIds.Count > 0)
+            int alive = GetAliveRoamingCount();
+            int needed = config.RoamingCount - alive;
+            if (needed <= 0)
             {
-                var toRemove = new List<ulong>();
-                foreach (var id in roamingZombieIds)
-                {
-                    var npc = BasePlayer.FindByID(id);
-                    if (npc == null || npc.IsDestroyed)
-                        toRemove.Add(id);
-                }
-                if (toRemove.Count > 0)
-                {
-                    foreach (var id in toRemove)
-                        roamingZombieIds.Remove(id);
-                }
+                // Count is already at or above target — do nothing
+                return;
             }
 
-            int needed = config.RoamingCount - roamingZombieIds.Count;
-            if (needed <= 0) return;
-
             var positions = GetEvenlyDistributedPositions(needed);
+            int spawned = 0;
             for (int i = 0; i < needed && i < positions.Count; i++)
-                SpawnZombie(positions[i]);
+            {
+                if (SpawnZombie(positions[i]) != 0)
+                    spawned++;
+            }
 
-            Puts($"Respawned {needed} roaming zombies. Total: {roamingZombieIds.Count}");
-            SaveData();
+            if (spawned > 0)
+            {
+                Puts($"Respawned {spawned} roaming zombies. Alive now: {GetAliveRoamingCount()}/{config.RoamingCount}");
+                SaveData();
+            }
         }
 
         private void OnEntityDeath(BaseCombatEntity entity, HitInfo info)
@@ -419,7 +480,6 @@ namespace Oxide.Plugins
             if (roamingZombieIds.Contains(npc.userID))
             {
                 roamingZombieIds.Remove(npc.userID);
-                Puts($"Roaming zombie {npc.userID} died. Will respawn on next interval.");
             }
             else if (hordeZombieIds.Contains(npc.userID))
             {
@@ -431,6 +491,48 @@ namespace Oxide.Plugins
             }
         }
 
+        private void OnPlayerDeath(BasePlayer player, HitInfo info)
+        {
+            if (!config.EnableDynamicTriggers || player == null || player.IsNpc) return;
+
+            recentPlayerDeaths++;
+            if (Time.realtimeSinceStartup - lastDeathReset > 600f)
+            {
+                recentPlayerDeaths = 1;
+                lastDeathReset = Time.realtimeSinceStartup;
+            }
+
+            CheckDynamicTriggers();
+        }
+
+        private void CheckDynamicTriggers()
+        {
+            if (!config.EnableDynamicTriggers || hordeActive) return;
+
+            if (config.NightOnlyTriggers && !IsNight()) return;
+
+            int online = 0;
+            foreach (var p in BasePlayer.activePlayerList)
+                if (p.IsConnected && !p.IsSleeping()) online++;
+
+            bool playerCountTrigger = config.TriggerHordeAtPlayers > 0 && online >= config.TriggerHordeAtPlayers;
+            bool deathTrigger = config.TriggerHordeAfterDeaths > 0 && recentPlayerDeaths >= config.TriggerHordeAfterDeaths;
+
+            if (playerCountTrigger || deathTrigger)
+            {
+                recentPlayerDeaths = 0;
+                PrintToChat("<color=#ff8800>Dynamic event: A zombie horde is forming!</color>");
+                StartMonthlyHorde(false);
+            }
+        }
+
+        private bool IsNight()
+        {
+            float hour = TOD_Sky.Instance.Cycle.Hour;
+            return hour < 6f || hour > 20f;
+        }
+
+        // Only updates home position if the zombie is far enough away (reduces pathfinding cost)
         private bool ShouldUpdateHome(BasePlayer npc, Vector3 newHome)
         {
             if (npc == null || npc.IsDestroyed) return false;
@@ -439,10 +541,11 @@ namespace Oxide.Plugins
 
         private void UpdateSimpleAI()
         {
-            // Horde AI + retreat checks
+            // Only run heavy horde logic while a horde is active
             if (hordeActive && hordeLeaderId != 0)
                 UpdateHordeAI();
 
+            // Retreat checks are cheap enough to run on the same interval
             if (config.EnableRetreat)
                 CheckRetreats();
         }
@@ -452,10 +555,20 @@ namespace Oxide.Plugins
             var leader = BasePlayer.FindByID(hordeLeaderId);
             if (leader == null || leader.IsDestroyed) return;
 
-            var online = BasePlayer.activePlayerList.Where(p => p.IsConnected && !p.IsSleeping()).ToList();
-            if (online.Count == 0) return;
+            tempPlayerList.Clear();
+            foreach (var p in BasePlayer.activePlayerList)
+                if (p.IsConnected && !p.IsSleeping())
+                    tempPlayerList.Add(p);
 
-            var nearest = online.OrderBy(p => Vector3.Distance(p.transform.position, leader.transform.position)).FirstOrDefault();
+            if (tempPlayerList.Count == 0) return;
+
+            BasePlayer nearest = null;
+            float bestDist = float.MaxValue;
+            foreach (var p in tempPlayerList)
+            {
+                float d = Vector3.Distance(p.transform.position, leader.transform.position);
+                if (d < bestDist) { bestDist = d; nearest = p; }
+            }
             if (nearest == null) return;
 
             // Move leader toward nearest player
@@ -489,27 +602,39 @@ namespace Oxide.Plugins
 
         private void CheckRetreats()
         {
-            foreach (var id in roamingZombieIds.Concat(hordeZombieIds).ToList())
+            tempIdList.Clear();
+            tempIdList.AddRange(roamingZombieIds);
+            tempIdList.AddRange(hordeZombieIds);
+
+            foreach (var id in tempIdList)
             {
                 var npc = BasePlayer.FindByID(id);
-                if (npc == null || npc.IsDestroyed) continue;
+                if (npc == null || npc.IsDestroyed || !npc.IsAlive()) continue;
 
                 float healthRatio = npc.health / npc.MaxHealth();
                 if (!lastHealth.ContainsKey(id)) lastHealth[id] = npc.health;
 
                 if (healthRatio < config.RetreatHealthThreshold && !retreatUntil.ContainsKey(id))
                 {
-                    // Retreat away from nearest player
-                    var nearest = BasePlayer.activePlayerList
-                        .Where(p => p.IsConnected && !p.IsSleeping())
-                        .OrderBy(p => Vector3.Distance(p.transform.position, npc.transform.position))
-                        .FirstOrDefault();
+                    tempPlayerList.Clear();
+                    foreach (var p in BasePlayer.activePlayerList)
+                        if (p.IsConnected && !p.IsSleeping())
+                            tempPlayerList.Add(p);
+
+                    BasePlayer nearest = null;
+                    float best = float.MaxValue;
+                    foreach (var p in tempPlayerList)
+                    {
+                        float d = Vector3.Distance(p.transform.position, npc.transform.position);
+                        if (d < best) { best = d; nearest = p; }
+                    }
 
                     if (nearest != null)
                     {
                         var away = npc.transform.position + (npc.transform.position - nearest.transform.position).normalized * 40f;
                         away.y = TerrainMeta.HeightMap.GetHeight(away) + 1f;
-                        NpcSpawn?.Call("ChangeHomePosition", npc, away);
+                        if (ShouldUpdateHome(npc, away))
+                            NpcSpawn?.Call("ChangeHomePosition", npc, away);
                         retreatUntil[id] = Time.realtimeSinceStartup + config.RetreatDuration;
                     }
                 }
@@ -525,16 +650,22 @@ namespace Oxide.Plugins
         {
             if (!config.EnableSoundInvestigation || attacker == null || info == null) return;
 
-            // Gunfire or loud attacks attract nearby zombies
             var soundPos = info.HitPositionWorld != Vector3.zero ? info.HitPositionWorld : attacker.transform.position;
+            float range = config.SoundInvestigateRange;
 
-            foreach (var id in roamingZombieIds.Concat(hordeZombieIds).ToList())
+            // Check only zombies that are roughly in range first
+            foreach (var id in roamingZombieIds)
             {
                 var npc = BasePlayer.FindByID(id);
                 if (npc == null || npc.IsDestroyed) continue;
-
-                if (Vector3.Distance(npc.transform.position, soundPos) <= config.SoundInvestigateRange
-                    && ShouldUpdateHome(npc, soundPos))
+                if (Vector3.Distance(npc.transform.position, soundPos) <= range && ShouldUpdateHome(npc, soundPos))
+                    NpcSpawn?.Call("ChangeHomePosition", npc, soundPos);
+            }
+            foreach (var id in hordeZombieIds)
+            {
+                var npc = BasePlayer.FindByID(id);
+                if (npc == null || npc.IsDestroyed) continue;
+                if (Vector3.Distance(npc.transform.position, soundPos) <= range && ShouldUpdateHome(npc, soundPos))
                     NpcSpawn?.Call("ChangeHomePosition", npc, soundPos);
             }
         }
@@ -543,30 +674,90 @@ namespace Oxide.Plugins
         {
             if (hordeActive) return;
             var now = DateTime.UtcNow;
-            if (storedData.LastHordeDate.Year == now.Year && storedData.LastHordeDate.Month == now.Month)
-                return;
 
-            StartMonthlyHorde();
+            int lastDay = DateTime.DaysInMonth(now.Year, now.Month);
+            bool isEndOfMonth = now.Day == lastDay;
+            bool halloweenWindow = IsHalloween();
+            bool lateMonth = now.Day >= 25 && (storedData.LastHordeDate.Year != now.Year || storedData.LastHordeDate.Month != now.Month);
+
+            if (isEndOfMonth || lateMonth || halloweenWindow)
+                StartMonthlyHorde(false);
         }
 
-        private void StartMonthlyHorde()
+        private float GetHordeDifficulty()
+        {
+            int online = 0;
+            foreach (var p in BasePlayer.activePlayerList)
+                if (p.IsConnected && !p.IsSleeping()) online++;
+
+            float fromPlayers = 1f + (online * config.HordeScalePerPlayer);
+            float fromMonth = 1f + (DateTime.UtcNow.Month * config.HordeScalePerMonth);
+            return Mathf.Clamp(fromPlayers * fromMonth, 1f, config.MaxHordeDifficulty);
+        }
+
+        private bool IsHalloween()
+        {
+            var now = DateTime.UtcNow;
+            return config.EnableHalloweenEvent && now.Month == 10 && now.Day >= 28;
+        }
+
+        private void StartMonthlyHorde(bool manual = false)
         {
             if (hordeActive) return;
             hordeActive = true;
             storedData.LastHordeDate = DateTime.UtcNow;
             SaveData();
 
-            PrintToChat("<color=#ff4444>A massive zombie horde has emerged!</color>");
-            Puts("Monthly horde started.");
+            float difficulty = GetHordeDifficulty();
+            bool halloween = IsHalloween();
 
-            // Spawn leader
-            var leaderPos = GetRandomPosition();
-            SpawnZombie(leaderPos, true, true);
+            int baseSize = config.HordeSize;
+            if (halloween)
+                baseSize = Mathf.RoundToInt(baseSize * config.HalloweenHordeMultiplier);
+
+            int scaledSize = Mathf.RoundToInt(baseSize * difficulty);
+            float scaledHealth = config.ZombieHealth * config.LeaderHealthMultiplier * difficulty;
+            if (halloween)
+                scaledHealth *= 1.5f;
+
+            int leaderCount = 1 + (halloween ? config.HalloweenExtraLeaders : 0);
+
+            string eventName = halloween ? "Halloween" : (manual ? "Admin" : "Monthly");
+            string msg = $"<color=#ff4444>A massive {eventName} zombie horde has emerged! (Difficulty x{difficulty:0.0}, Leaders: {leaderCount})</color>";
+
+            PrintToChat(msg);
+            Puts($"{eventName} horde started. Difficulty x{difficulty:0.00}, size {scaledSize}, leaders {leaderCount}.");
+
+            if (leaderNpcConfig != null)
+            {
+                leaderNpcConfig["Health"] = scaledHealth;
+                if (halloween)
+                {
+                    leaderNpcConfig["Speed"] = config.LeaderSpeed * config.HalloweenSpeedMultiplier;
+                    leaderNpcConfig["DamageScale"] = config.LeaderDamageScale * 1.5f;
+                }
+            }
+
+            // Temporarily boost normal zombies too during Halloween
+            if (halloween && normalNpcConfig != null)
+            {
+                normalNpcConfig["Speed"] = config.ZombieSpeed * config.HalloweenSpeedMultiplier;
+                normalNpcConfig["DamageScale"] = config.DamageScale * 1.25f;
+            }
+
+            // Spawn leaders
+            Vector3 center = GetRandomPosition();
+            for (int l = 0; l < leaderCount; l++)
+            {
+                var leaderPos = center + UnityEngine.Random.insideUnitSphere * 20f;
+                leaderPos.y = TerrainMeta.HeightMap.GetHeight(leaderPos) + 1f;
+                SpawnZombie(leaderPos, true, true);
+            }
 
             // Spawn followers
-            for (int i = 0; i < config.HordeSize - 1; i++)
+            for (int i = 0; i < scaledSize - leaderCount; i++)
             {
-                var pos = leaderPos + UnityEngine.Random.insideUnitSphere * 15f;
+                var pos = center + UnityEngine.Random.insideUnitSphere * 25f;
                 pos.y = TerrainMeta.HeightMap.GetHeight(pos) + 1f;
                 SpawnZombie(pos, true, false);
             }
@@ -602,6 +793,8 @@ namespace Oxide.Plugins
             hordeZombieIds.Remove(npcId);
         }
 
+        // Radiation on hit + rare one-shot from behind
+        // Radiation on hit + rare one-shot from behind + per-player damage scaling
         private void OnEntityTakeDamage(BaseCombatEntity entity, HitInfo info)
         {
             if (entity == null || info == null || info.Initiator == null) return;
@@ -616,14 +809,35 @@ namespace Oxide.Plugins
             if (!roamingZombieIds.Contains(attacker.userID) && !hordeZombieIds.Contains(attacker.userID) && attacker.userID != hordeLeaderId)
                 return;
 
-            // Radiation on hit
-            if (config.ApplyRadiationOnHit && config.RadiationPerHit > 0)
+            // Per-player damage scaling
+            int online = 0;
+            foreach (var p in BasePlayer.activePlayerList)
+                if (p.IsConnected && !p.IsSleeping()) online++;
+
+            float playerScale = 1f + (online * config.DamageScalePerPlayer);
+            playerScale = Mathf.Clamp(playerScale, 1f, config.MaxDamageScale);
+
+            if (playerScale > 1f)
             {
-                victim.metabolism.radiation_poison.value += config.RadiationPerHit;
+                info.damageTypes.ScaleAll(playerScale);
             }
 
-            // 1% chance one-shot from behind
-            if (config.OneShotFromBehindChance > 0 && UnityEngine.Random.Range(0f, 1f) < config.OneShotFromBehindChance)
+            // Radiation on hit
+            float radAmount = config.RadiationPerHit;
+            if (IsHalloween())
+                radAmount *= config.HalloweenRadiationMultiplier;
+
+            if (config.ApplyRadiationOnHit && radAmount > 0)
+            {
+                victim.metabolism.radiation_poison.value += radAmount;
+            }
+
+            // One-shot from behind (higher chance during Halloween)
+            float oneShotChance = config.OneShotFromBehindChance;
+            if (IsHalloween())
+                oneShotChance += config.HalloweenOneShotBonus;
+
+            if (oneShotChance > 0 && UnityEngine.Random.Range(0f, 1f) < oneShotChance)
             {
                 Vector3 toAttacker = (attacker.transform.position - victim.transform.position).normalized;
                 float dot = Vector3.Dot(victim.eyes.BodyForward(), toAttacker);
@@ -636,6 +850,7 @@ namespace Oxide.Plugins
             }
         }
 
+        // Admin chat commands
         [ChatCommand("zombie")]
         private void CmdZombie(BasePlayer player, string command, string[] args)
         {
@@ -655,7 +870,7 @@ namespace Oxide.Plugins
                     player.ChatMessage($"Spawned {count} roaming zombies.");
                     break;
                 case "horde":
-                    StartMonthlyHorde();
+                    StartMonthlyHorde(true);
                     player.ChatMessage("Forced monthly horde.");
                     break;
                 case "clear":
