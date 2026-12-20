@@ -15,14 +15,12 @@ Oxide/uMod plugin for Rust that adds classic zombies using the **NpcSpawn** API.
 - Per-player damage scaling
 - Automatic respawn of dead roaming zombies
 - Dynamic redistribution of spawn points
-- **InfoPanel integration** (shows live zombie / horde count)
 - Fully configurable via JSON
 - Admin commands log to the server console
 
 ## Requirements
 - [NpcSpawn](https://codefling.com/extensions/npc-spawn) (Codefling) — required
 - Kits plugin — optional (for custom loadouts)
-- [InfoPanel](https://umod.org/plugins/info-panel) — optional (for on-screen counter)
 
 ## Installation
 1. Place `ClassicZombies.cs` in `oxide/plugins/`
@@ -36,13 +34,6 @@ Oxide/uMod plugin for Rust that adds classic zombies using the **NpcSpawn** API.
 - `/zombie reload` - Reload config and fill up to the configured roaming count
 
 All commands also write their result to the server console/logs.
-
-## InfoPanel Integration
-If InfoPanel is loaded, ClassicZombies automatically registers a panel that shows:
-```
-Zombies: X/Y | Horde: Z
-```
-The panel appears in the bottom dock by default and updates every 10 seconds. You can move or resize it in the InfoPanel config (ThirdPartyPanels section) after the first load.
 
 ## Configuration Help
 
@@ -128,4 +119,3 @@ Edit `oxide/config/ClassicZombies.json` then use `/zombie reload` (or `oxide.rel
 - Monthly horde prefers the last day of the month (or 25th+ if none has run).
 - Halloween overrides size, leaders, radiation, speed, and one-shot chance.
 - Respawn and redistribute only affect roaming zombies, not the horde.
-- InfoPanel panel can be customized in the InfoPanel config after first registration.
