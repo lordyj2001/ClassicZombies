@@ -310,15 +310,14 @@ namespace Oxide.Plugins
         {
             if (InfoPanel == null || infoPanelRegistered) return;
 
-            // Delay slightly so InfoPanel is fully initialized
-            timer.Once(2f, () =>
+            // Longer delay so InfoPanel is fully ready
+            timer.Once(5f, () =>
             {
                 if (InfoPanel == null) return;
 
                 try
                 {
-                    InfoPanel.Call("SendPanelInfo", InfoPanelName, new List<string> { ZombiePanel });
-
+                    // Skip SendPanelInfo if it causes issues; PanelRegister is the important call
                     string panelJson = @"{
                         ""Autoload"": true,
                         ""Available"": true,
@@ -347,12 +346,12 @@ namespace Oxide.Plugins
                     }
                     else
                     {
-                        PrintWarning("InfoPanel PanelRegister returned false. You may need to delete the ClassicZombies entry from InfoPanel config and reload both plugins.");
+                        PrintWarning("InfoPanel PanelRegister returned false or null. InfoPanel may not be fully loaded. Counter disabled.");
                     }
                 }
                 catch (Exception ex)
                 {
-                    PrintWarning($"InfoPanel registration error: {ex.Message}");
+                    PrintWarning($"InfoPanel registration skipped (InfoPanel error): {ex.Message}");
                 }
             });
         }
