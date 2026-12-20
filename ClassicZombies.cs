@@ -126,8 +126,8 @@ namespace Oxide.Plugins
             [JsonProperty("Retreat duration (seconds)")]
             public float RetreatDuration = 15f;
 
-            [JsonProperty("Horde formation tightness (meters)")]
-            public float HordeFormationDistance = 12f;
+            [JsonProperty("Minimum distance before home position update (meters)")]
+            public float MinHomeUpdateDistance = 15f;
 
             [JsonProperty("Apply radiation damage on zombie hit")]
             public bool ApplyRadiationOnHit = true;
@@ -171,6 +171,8 @@ namespace Oxide.Plugins
             if (Kits == null)
                 PrintWarning("Kits plugin not found. Zombies will use NpcSpawn default loadouts.");
 
+            CacheNpcConfigs();
+
             timer.Every(config.RoamInterval, RoamZombies);
             timer.Every(config.HordeCheckInterval, CheckMonthlyHorde);
             roamingAITimer = timer.Every(config.AIUpdateInterval, UpdateSimpleAI);
@@ -181,12 +183,23 @@ namespace Oxide.Plugins
             if (config.RespawnInterval > 0)
                 timer.Every(config.RespawnInterval, RespawnDeadZombies);
 
-            // Clear any previously tracked zombies and spawn the configured amount
+            // Only fill up to the configured count; do not wipe living zombies on every load
+            int alive = 0;
             foreach (var id in roamingZombieIds.ToList())
-                RemoveZombie(id);
-            roamingZombieIds.Clear();
-
-            SpawnRoamingZombies(config.RoamingCount);
+            {
+                var npc = BasePlayer.FindByID(id);
+                if (npc == null || npc.IsDestroyed)
+                    roamingZombieIds.Remove(id);
+                else
+                    alive++;
+            }
+            int needed = config.RoamingCount - alive;
+            if (needed > 0)
+            {
+                var positions = GetEvenlyDistributedPositions(needed);
+                foreach (var pos in positions)
+                    SpawnZombie(pos);
+            }
 
             Puts($"ClassicZombies loaded (NpcSpawn). {roamingZombieIds.Count} roaming zombies.");
         }
@@ -245,7 +258,16 @@ namespace Oxide.Plugins
             return positions;
         }
 
-        private JObject CreateNpcConfig(bool isLeader)
+        private JObject normalNpcConfig;
+        private JObject leaderNpcConfig;
+
+        private void CacheNpcConfigs()
+        {
+            normalNpcConfig = BuildNpcConfig(false);
+            leaderNpcConfig = BuildNpcConfig(true);
+        }
+
+        private JObject BuildNpcConfig(bool isLeader)
         {
             string name = isLeader ? "Zombie Leader" : "Zombie";
             float health = isLeader ? config.ZombieHealth * config.LeaderHealthMultiplier : config.ZombieHealth;
@@ -285,24 +307,28 @@ namespace Oxide.Plugins
         {
             if (NpcSpawn == null) return 0;
 
-            var configJson = CreateNpcConfig(isLeader);
-            object result = NpcSpawn.Call("SpawnNpc", position, configJson);
+            var configJson = isLeader ? leaderNpcConfig : normalNpcConfig;
+            if (configJson == null)
+            {
+                CacheNpcConfigs();
+                configJson = isLeader ? leaderNpcConfig : normalNpcConfig;
+            }
 
+            object result = NpcSpawn.Call("SpawnNpc", position, configJson);
             if (result == null)
             {
-                PrintWarning("NpcSpawn.SpawnNpc returned null.");
+                PrintWarning("NpcSpawn.SpawnNpc returned null at " + position);
                 return 0;
             }
 
             var npc = result as BasePlayer;
-            if (npc == null)
+            if (npc == null || npc.IsDestroyed)
             {
-                PrintWarning("SpawnNpc did not return a BasePlayer.");
+                PrintWarning("SpawnNpc did not return a valid BasePlayer.");
                 return 0;
             }
 
             ulong npcId = npc.userID;
-
             if (isHorde)
             {
                 if (isLeader)
@@ -318,10 +344,17 @@ namespace Oxide.Plugins
 
         private void SpawnRoamingZombies(int count)
         {
+            if (count <= 0) return;
             var positions = GetEvenlyDistributedPositions(count);
+            int spawned = 0;
             foreach (var pos in positions)
-                SpawnZombie(pos);
-            SaveData();
+            {
+                if (SpawnZombie(pos) != 0)
+                    spawned++;
+            }
+            if (spawned > 0)
+                SaveData();
+            Puts($"Spawned {spawned}/{count} roaming zombies.");
         }
 
         private void RedistributeRoamingZombies()
@@ -338,7 +371,7 @@ namespace Oxide.Plugins
                     roamingZombieIds.Remove(id);
                     continue;
                 }
-                if (i < positions.Count)
+                if (i < positions.Count && ShouldUpdateHome(npc, positions[i]))
                     NpcSpawn?.Call("ChangeHomePosition", npc, positions[i]);
                 i++;
             }
@@ -347,46 +380,59 @@ namespace Oxide.Plugins
 
         private void RespawnDeadZombies()
         {
-            int alive = 0;
-            foreach (var id in roamingZombieIds.ToList())
+            // OnEntityDeath already removes dead zombies, so the list only contains living ones
+            // (plus any that died without the hook firing). Quick cleanup of any stragglers.
+            if (roamingZombieIds.Count > 0)
             {
-                var npc = BasePlayer.FindByID(id);
-                if (npc == null || npc.IsDestroyed)
-                    roamingZombieIds.Remove(id);
-                else
-                    alive++;
+                var toRemove = new List<ulong>();
+                foreach (var id in roamingZombieIds)
+                {
+                    var npc = BasePlayer.FindByID(id);
+                    if (npc == null || npc.IsDestroyed)
+                        toRemove.Add(id);
+                }
+                if (toRemove.Count > 0)
+                {
+                    foreach (var id in toRemove)
+                        roamingZombieIds.Remove(id);
+                }
             }
 
-            int needed = config.RoamingCount - alive;
+            int needed = config.RoamingCount - roamingZombieIds.Count;
             if (needed <= 0) return;
 
             var positions = GetEvenlyDistributedPositions(needed);
-            foreach (var pos in positions)
-                SpawnZombie(pos);
+            for (int i = 0; i < needed && i < positions.Count; i++)
+                SpawnZombie(positions[i]);
 
-            Puts($"Respawned {needed} dead roaming zombies. Total now: {roamingZombieIds.Count}");
+            Puts($"Respawned {needed} roaming zombies. Total: {roamingZombieIds.Count}");
             SaveData();
         }
 
-        private void RoamZombies()
+        private void OnEntityDeath(BaseCombatEntity entity, HitInfo info)
         {
-            foreach (var id in roamingZombieIds.ToList())
-            {
-                var npc = BasePlayer.FindByID(id);
-                if (npc == null || npc.IsDestroyed)
-                {
-                    roamingZombieIds.Remove(id);
-                    continue;
-                }
+            var npc = entity as BasePlayer;
+            if (npc == null || !npc.IsNpc) return;
 
-                // NpcSpawn handles its own roaming via RoamState.
-                // Optional: occasionally force a new home position.
-                if (UnityEngine.Random.Range(0f, 1f) < 0.3f)
-                {
-                    var newPos = GetRandomPosition();
-                    NpcSpawn?.Call("ChangeHomePosition", npc, newPos);
-                }
+            if (roamingZombieIds.Contains(npc.userID))
+            {
+                roamingZombieIds.Remove(npc.userID);
+                Puts($"Roaming zombie {npc.userID} died. Will respawn on next interval.");
             }
+            else if (hordeZombieIds.Contains(npc.userID))
+            {
+                hordeZombieIds.Remove(npc.userID);
+            }
+            else if (npc.userID == hordeLeaderId)
+            {
+                hordeLeaderId = 0;
+            }
+        }
+
+        private bool ShouldUpdateHome(BasePlayer npc, Vector3 newHome)
+        {
+            if (npc == null || npc.IsDestroyed) return false;
+            return Vector3.Distance(npc.transform.position, newHome) >= config.MinHomeUpdateDistance;
         }
 
         private void UpdateSimpleAI()
@@ -432,7 +478,7 @@ namespace Oxide.Plugins
                 followPos.y = TerrainMeta.HeightMap.GetHeight(followPos) + 1f;
 
                 float dist = Vector3.Distance(follower.transform.position, leader.transform.position);
-                if (dist > config.HordeFormationDistance + 5f)
+                if (dist > config.HordeFormationDistance + 5f && ShouldUpdateHome(follower, followPos))
                     NpcSpawn?.Call("ChangeHomePosition", follower, followPos);
 
                 index++;
@@ -485,7 +531,8 @@ namespace Oxide.Plugins
                 var npc = BasePlayer.FindByID(id);
                 if (npc == null || npc.IsDestroyed) continue;
 
-                if (Vector3.Distance(npc.transform.position, soundPos) <= config.SoundInvestigateRange)
+                if (Vector3.Distance(npc.transform.position, soundPos) <= config.SoundInvestigateRange
+                    && ShouldUpdateHome(npc, soundPos))
                     NpcSpawn?.Call("ChangeHomePosition", npc, soundPos);
             }
         }
