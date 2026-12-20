@@ -1,6 +1,28 @@
 // Reference: Newtonsoft.Json
 // Requires: NpcSpawn
 // Optional: Kits (for custom loadouts)
+//
+// MIT License
+//
+// Copyright (c) 2026 thelordjeff
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
 
 using System;
 using System.Collections.Generic;
@@ -14,8 +36,8 @@ using UnityEngine;
 
 namespace Oxide.Plugins
 {
-    [Info("ClassicZombies", "Grok", "2.0.0")]
-    [Description("Classic zombies using NpcSpawn. Roam the map and form a monthly horde. Requires NpcSpawn and Kits.")]
+    [Info("ClassicZombies", "thelordjeff", "2.0.0")]
+    [Description("Spawns classic zombies that roam the map and form a monthly horde. Supports kits, AI behaviors, and live counts. Requires NpcSpawn.")]
     class ClassicZombies : RustPlugin
     {
         // Injected by Oxide. NpcSpawn is required; Kits is optional.
@@ -323,7 +345,33 @@ namespace Oxide.Plugins
 
         protected override void SaveConfig() => Config.WriteObject(config);
 
-        private void Init() => LoadData();
+        private const string PermAdmin = "classiczombies.admin";
+
+        private void Init()
+        {
+            permission.RegisterPermission(PermAdmin, this);
+            LoadData();
+        }
+
+        protected override void LoadDefaultMessages()
+        {
+            lang.RegisterMessages(new Dictionary<string, string>
+            {
+                ["NoPermission"] = "You do not have permission to use this command.",
+                ["Usage"] = "Usage: /zombie | /zombie spawn [count] | /zombie horde | /zombie clear | /zombie reload",
+                ["Status"] = "Zombies: {0}/{1} | Horde: {2}",
+                ["Spawned"] = "Spawned {0} roaming zombies.",
+                ["HordeForced"] = "Forced monthly horde.",
+                ["Cleared"] = "All zombies cleared.",
+                ["Reloaded"] = "Config reloaded. Spawned {0} roaming zombies. Alive: {1}/{2}"
+            }, this);
+        }
+
+        private string Lang(string key, string userId = null, params object[] args)
+        {
+            string msg = lang.GetMessage(key, this, userId);
+            return args.Length > 0 ? string.Format(msg, args) : msg;
+        }
 
         private void OnServerInitialized()
         {
@@ -1281,13 +1329,17 @@ namespace Oxide.Plugins
         [ChatCommand("zombie")]
         private void CmdZombie(BasePlayer player, string command, string[] args)
         {
-            if (!player.IsAdmin) return;
+            if (!permission.UserHasPermission(player.UserIDString, PermAdmin) && !player.IsAdmin)
+            {
+                player.ChatMessage(Lang("NoPermission", player.UserIDString));
+                return;
+            }
 
             if (args.Length == 0)
             {
                 int alive = GetAliveRoamingCount();
                 int horde = hordeZombieIds.Count + (hordeLeaderId != 0 ? 1 : 0);
-                string status = $"Zombies: {alive}/{config.RoamingCount} | Horde: {horde}";
+                string status = Lang("Status", player.UserIDString, alive, config.RoamingCount, horde);
                 player.ChatMessage(status);
                 Puts($"[ClassicZombies] {player.displayName} checked status: {status}");
                 return;
@@ -1298,22 +1350,25 @@ namespace Oxide.Plugins
                 case "spawn":
                     int count = args.Length > 1 && int.TryParse(args[1], out int c) ? c : 5;
                     SpawnRoamingZombies(count);
-                    string spawnMsg = $"Spawned {count} roaming zombies.";
+                    string spawnMsg = Lang("Spawned", player.UserIDString, count);
                     player.ChatMessage(spawnMsg);
                     Puts($"[ClassicZombies] {player.displayName}: {spawnMsg}");
                     break;
                 case "horde":
                     StartMonthlyHorde(true);
-                    string hordeMsg = "Forced monthly horde.";
+                    string hordeMsg = Lang("HordeForced", player.UserIDString);
                     player.ChatMessage(hordeMsg);
                     Puts($"[ClassicZombies] {player.displayName}: {hordeMsg}");
                     break;
                 case "clear":
-                    foreach (var id in roamingZombieIds.Concat(hordeZombieIds).ToList())
+                    tempIdList.Clear();
+                    tempIdList.AddRange(roamingZombieIds);
+                    tempIdList.AddRange(hordeZombieIds);
+                    foreach (var id in tempIdList)
                         RemoveZombie(id);
                     roamingZombieIds.Clear();
                     hordeZombieIds.Clear();
-                    string clearMsg = "All zombies cleared.";
+                    string clearMsg = Lang("Cleared", player.UserIDString);
                     player.ChatMessage(clearMsg);
                     Puts($"[ClassicZombies] {player.displayName}: {clearMsg}");
                     break;
@@ -1324,10 +1379,13 @@ namespace Oxide.Plugins
                         RemoveZombie(id);
                     roamingZombieIds.Clear();
                     SpawnRoamingZombies(config.RoamingCount);
-                    int alive = GetAliveRoamingCount();
-                    string reloadMsg = $"Config reloaded. Spawned {config.RoamingCount} roaming zombies. Alive: {alive}/{config.RoamingCount}";
+                    int aliveNow = GetAliveRoamingCount();
+                    string reloadMsg = Lang("Reloaded", player.UserIDString, config.RoamingCount, aliveNow, config.RoamingCount);
                     player.ChatMessage(reloadMsg);
                     Puts($"[ClassicZombies] {player.displayName}: {reloadMsg}");
+                    break;
+                default:
+                    player.ChatMessage(Lang("Usage", player.UserIDString));
                     break;
             }
         }
