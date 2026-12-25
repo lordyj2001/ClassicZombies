@@ -61,8 +61,8 @@ namespace Oxide.Plugins
         // Reusable lists to reduce GC pressure in hot paths
         private readonly List<ulong> tempIdList = new List<ulong>(64);
         private readonly List<BasePlayer> tempPlayerList = new List<BasePlayer>(32);
-        private readonly Dictionary<ulong, float> lastHealth = [];
-        private readonly Dictionary<ulong, float> retreatUntil = [];
+        private readonly Dictionary<ulong, float> lastHealth = new Dictionary<ulong, float>();
+        private readonly Dictionary<ulong, float> retreatUntil = new Dictionary<ulong, float>();
         private int recentPlayerDeaths;
         private float lastDeathReset;
 
@@ -90,13 +90,13 @@ namespace Oxide.Plugins
             public string KitName = "zombie";
 
             [JsonProperty("Zombie kits (randomly chosen, leave empty to use single KitName)")]
-            public List<string> ZombieKits = [];
+            public List<string> ZombieKits = new List<string>();
 
             [JsonProperty("Leader kit name (optional)")]
             public string LeaderKitName = "zombie_leader";
 
             [JsonProperty("Leader kits (randomly chosen, leave empty to use single LeaderKitName)")]
-            public List<string> LeaderKits = [];
+            public List<string> LeaderKits = new List<string>();
 
             [JsonProperty("Enable call for help when attacked")]
             public bool EnableCallForHelp = true;
@@ -111,10 +111,10 @@ namespace Oxide.Plugins
             public bool EnableKitPersonalities = true;
 
             [JsonProperty("Runner kit names (faster, weaker)")]
-            public List<string> RunnerKits = ["zombie_runner"];
+            public List<string> RunnerKits = new List<string> { "zombie_runner" };
 
             [JsonProperty("Tank kit names (slower, tougher)")]
-            public List<string> TankKits = ["zombie_tank"];
+            public List<string> TankKits = new List<string> { "zombie_tank" };
 
             [JsonProperty("Enable night aggression boost")]
             public bool EnableNightAggression = true;
