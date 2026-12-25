@@ -33,6 +33,7 @@ using Oxide.Core;
 using Oxide.Core.Plugins;
 using Oxide.Game.Rust.Cui;
 using UnityEngine;
+using UnityEngine.AI;
 
 namespace Oxide.Plugins
 {
@@ -49,10 +50,13 @@ namespace Oxide.Plugins
 
         // --- Data & tracking ---
         private const string DataFileName = "ClassicZombies";
+        private const int ZombieNavMeshAreaMask = 1;
 
         private StoredData storedData;
         private HashSet<ulong> roamingZombieIds = new HashSet<ulong>();   // Living roaming zombies
         private readonly HashSet<ulong> hordeZombieIds = new HashSet<ulong>();     // Living horde followers
+        private readonly Dictionary<ulong, Vector3> roamingAnchors = new Dictionary<ulong, Vector3>();
+        private readonly Dictionary<ulong, float> nextRoamTime = new Dictionary<ulong, float>();
         private int pendingRoamingSpawns;
         private ulong hordeLeaderId;                                // Current horde leader userID
         private bool hordeActive;                                   // True while monthly horde is running
@@ -207,7 +211,7 @@ namespace Oxide.Plugins
             public float AIUpdateInterval = 5f;
 
             [JsonProperty("Redistribute roaming zombies every (seconds, 0 = disabled)")]
-            public float RedistributeInterval = 600f;
+            public float RedistributeInterval = 0f;
 
             [JsonProperty("Respawn dead roaming zombies every (seconds, 0 = disabled)")]
             public float RespawnInterval = 300f;
@@ -250,6 +254,12 @@ namespace Oxide.Plugins
 
             [JsonProperty("UI fade duration (seconds, 0 = disabled)")]
             public float UiFadeDuration = 0.2f;
+
+            [JsonProperty("Horde announcement duration (seconds, 0 = disabled)")]
+            public float HordeAnnouncementDuration = 8f;
+
+            [JsonProperty("Horde announcement fade duration (seconds)")]
+            public float HordeAnnouncementFadeDuration = 0.6f;
 
             [JsonProperty("Enable sound investigation")]
             public bool EnableSoundInvestigation = true;
@@ -362,6 +372,7 @@ namespace Oxide.Plugins
                 ["Status"] = "Zombies: {0}/{1} | Horde: {2}",
                 ["Spawned"] = "Spawned {0} roaming zombies.",
                 ["HordeForced"] = "Forced monthly horde.",
+                ["HordeAnnouncement"] = "The zombie horde has spawned!",
                 ["Cleared"] = "All zombies cleared.",
                 ["Reloaded"] = "Config reloaded. Spawned {0} roaming zombies. Alive: {1}/{2}"
             }, this);
@@ -393,7 +404,7 @@ namespace Oxide.Plugins
             roamingAITimer = timer.Every(config.AIUpdateInterval, UpdateSimpleAI);
 
             if (config.RedistributeInterval > 0)
-                timer.Every(config.RedistributeInterval, RedistributeRoamingZombies);
+                PrintWarning("Periodic grid redistribution is disabled. Roaming zombies now choose independent local waypoints; set 'Redistribute roaming zombies every (seconds, 0 = disabled)' to 0 to remove this warning.");
 
             if (config.RespawnInterval > 0)
                 timer.Every(config.RespawnInterval, RespawnDeadZombies);
@@ -428,7 +439,10 @@ namespace Oxide.Plugins
         private void Unload()
         {
             foreach (var player in BasePlayer.activePlayerList)
+            {
                 CuiHelper.DestroyUi(player, UiPanelName);
+                CuiHelper.DestroyUi(player, HordeAnnouncementPanelName);
+            }
 
             SaveData();
 
@@ -446,6 +460,8 @@ namespace Oxide.Plugins
 
             hordeUpdateTimer?.Destroy();
             roamingAITimer?.Destroy();
+            hordeAnnouncementTimer?.Destroy();
+            hordeAnnouncementTimer = null;
         }
 
         private void LoadData()
@@ -474,7 +490,7 @@ namespace Oxide.Plugins
             return new Vector3(x, y + 1f, z);
         }
 
-        // Generates roughly even positions across the map, skipping water
+        // Generates randomly scattered, walkable positions with relaxed minimum spacing.
         private List<Vector3> GetEvenlyDistributedPositions(int count)
         {
             var positions = new List<Vector3>(count);
@@ -482,37 +498,63 @@ namespace Oxide.Plugins
 
             float mapSize = TerrainMeta.Size.x;
             float half = mapSize / 2f;
-            int grid = Mathf.CeilToInt(Mathf.Sqrt(count));
-            float cell = mapSize / grid;
+            float minSpacing = Mathf.Clamp(mapSize / Mathf.Sqrt(count) * 0.2f, 15f, 70f);
+            int attemptsPerPass = Math.Max(100, count * 25);
 
-            for (int i = 0; i < count; i++)
+            for (int pass = 0; pass < 5 && positions.Count < count; pass++)
             {
-                int gx = i % grid;
-                int gz = i / grid;
-                float x = -half + (gx + 0.5f) * cell + UnityEngine.Random.Range(-cell * 0.25f, cell * 0.25f);
-                float z = -half + (gz + 0.5f) * cell + UnityEngine.Random.Range(-cell * 0.25f, cell * 0.25f);
-                x = Mathf.Clamp(x, -half + 15f, half - 15f);
-                z = Mathf.Clamp(z, -half + 15f, half - 15f);
+                float spacing = pass == 4 ? 0f : minSpacing * Mathf.Pow(0.5f, pass);
+                float spacingSquared = spacing * spacing;
 
-                var pos = new Vector3(x, 0f, z);
-                float y = TerrainMeta.HeightMap.GetHeight(pos);
-                // Skip deep water / invalid ground
-                if (y < 0.5f) continue;
+                for (int attempt = 0; attempt < attemptsPerPass && positions.Count < count; attempt++)
+                {
+                    float x = UnityEngine.Random.Range(-half + 15f, half - 15f);
+                    float z = UnityEngine.Random.Range(-half + 15f, half - 15f);
+                    Vector3 candidate;
+                    if (!TryGetWalkablePosition(x, z, out candidate))
+                        continue;
 
-                positions.Add(new Vector3(x, y + 1f, z));
+                    bool spaced = true;
+                    for (int i = 0; i < positions.Count; i++)
+                    {
+                        float dx = positions[i].x - candidate.x;
+                        float dz = positions[i].z - candidate.z;
+                        if (dx * dx + dz * dz < spacingSquared)
+                        {
+                            spaced = false;
+                            break;
+                        }
+                    }
+
+                    if (spaced)
+                        positions.Add(candidate);
+                }
             }
 
-            // If we skipped some, fill the remainder with safe random spots
-            int safety = 0;
-            while (positions.Count < count && safety < count * 3)
-            {
-                var fallback = GetRandomPosition();
-                if (fallback.y > 1.5f)
-                    positions.Add(fallback);
-                safety++;
-            }
+            if (positions.Count < count)
+                PrintWarning($"Found only {positions.Count} of {count} walkable roaming positions.");
 
             return positions;
+        }
+
+        private bool TryGetWalkablePosition(float x, float z, out Vector3 position)
+        {
+            position = Vector3.zero;
+            float half = TerrainMeta.Size.x / 2f;
+            x = Mathf.Clamp(x, -half + 15f, half - 15f);
+            z = Mathf.Clamp(z, -half + 15f, half - 15f);
+
+            float groundHeight = TerrainMeta.HeightMap.GetHeight(new Vector3(x, 0f, z));
+            if (groundHeight < 0.5f)
+                return false;
+
+            NavMeshHit hit;
+            var sample = new Vector3(x, groundHeight + 1f, z);
+            if (!NavMesh.SamplePosition(sample, out hit, 8f, ZombieNavMeshAreaMask))
+                return false;
+
+            position = hit.position;
+            return true;
         }
 
         private void CacheNpcConfigs()
@@ -639,6 +681,8 @@ namespace Oxide.Plugins
             else
             {
                 roamingZombieIds.Add(npcId);
+                roamingAnchors[npcId] = npc.transform.position;
+                ScheduleNextRoam(npcId);
             }
 
             // Immediately update storedData.ActiveZombieIds for consistency
@@ -701,30 +745,103 @@ namespace Oxide.Plugins
             });
         }
 
-        private void RedistributeRoamingZombies()
+        private void ScheduleNextRoam(ulong npcId)
         {
-            if (roamingZombieIds.Count == 0) return;
+            if (config.RoamInterval <= 0f)
+            {
+                nextRoamTime.Remove(npcId);
+                return;
+            }
 
-            var positions = GetEvenlyDistributedPositions(roamingZombieIds.Count);
-            int moved = 0;
-            int i = 0;
-            foreach (var id in roamingZombieIds.ToList())
+            float interval = Mathf.Max(5f, config.RoamInterval);
+            nextRoamTime[npcId] = Time.realtimeSinceStartup + interval * UnityEngine.Random.Range(0.65f, 1.35f);
+        }
+
+        private void UpdateRoamingWaypoints()
+        {
+            if (config.RoamInterval <= 0f) return;
+
+            float now = Time.realtimeSinceStartup;
+            foreach (var id in roamingZombieIds)
             {
                 var npc = BasePlayer.FindByID(id);
-                if (npc == null || npc.IsDestroyed)
+                if (npc == null || npc.IsDestroyed || !npc.IsAlive())
+                    continue;
+
+                if (!roamingAnchors.ContainsKey(id))
+                    roamingAnchors[id] = npc.transform.position;
+
+                float nextTime;
+                if (!nextRoamTime.TryGetValue(id, out nextTime))
                 {
-                    roamingZombieIds.Remove(id);
+                    ScheduleNextRoam(id);
                     continue;
                 }
-                if (i < positions.Count && ShouldUpdateHome(npc, positions[i]))
+
+                if (now < nextTime)
+                    continue;
+
+                if (!HasPlayerInSenseRange(npc.transform.position))
                 {
-                    NpcSpawn?.Call("ChangeHomePosition", npc, positions[i]);
-                    moved++;
+                    Vector3 destination;
+                    float radius = Mathf.Max(config.RoamRange, config.MinHomeUpdateDistance * 2f);
+                    if (TryGetRandomRoamingWaypoint(id, npc, radius, out destination) && ShouldUpdateHome(npc, destination))
+                        NpcSpawn?.Call("ChangeHomePosition", npc, destination);
                 }
-                i++;
+
+                ScheduleNextRoam(id);
             }
-            if (moved > 0)
-                Puts($"Redistributed {moved} roaming zombies to new positions.");
+        }
+
+        private bool HasPlayerInSenseRange(Vector3 position)
+        {
+            float rangeSquared = config.SenseRange * config.SenseRange;
+            foreach (var player in BasePlayer.activePlayerList)
+            {
+                if (player == null || !player.IsConnected || player.IsSleeping())
+                    continue;
+
+                if ((player.transform.position - position).sqrMagnitude <= rangeSquared)
+                    return true;
+            }
+
+            return false;
+        }
+
+        private bool TryGetRandomRoamingWaypoint(ulong npcId, BasePlayer npc, float radius, out Vector3 destination)
+        {
+            destination = Vector3.zero;
+            Vector3 anchor;
+            if (!roamingAnchors.TryGetValue(npcId, out anchor))
+            {
+                anchor = npc.transform.position;
+                roamingAnchors[npcId] = anchor;
+            }
+
+            float minDistance = Mathf.Max(1f, config.MinHomeUpdateDistance);
+            float minDistanceSquared = minDistance * minDistance;
+            for (int attempt = 0; attempt < 20; attempt++)
+            {
+                Vector2 offset = UnityEngine.Random.insideUnitCircle * radius;
+                Vector3 candidate;
+                if (!TryGetWalkablePosition(anchor.x + offset.x, anchor.z + offset.y, out candidate))
+                    continue;
+
+                Vector3 delta = candidate - npc.transform.position;
+                delta.y = 0f;
+                if (delta.sqrMagnitude < minDistanceSquared)
+                    continue;
+
+                var path = new NavMeshPath();
+                if (!NavMesh.CalculatePath(npc.transform.position, candidate, ZombieNavMeshAreaMask, path) ||
+                    path.status != NavMeshPathStatus.PathComplete)
+                    continue;
+
+                destination = candidate;
+                return true;
+            }
+
+            return false;
         }
 
         // Unresolved IDs are retained because NpcSpawn may not have registered them yet.
@@ -741,7 +858,11 @@ namespace Oxide.Plugins
                     toRemove.Add(id);
             }
             foreach (var id in toRemove)
+            {
                 roamingZombieIds.Remove(id);
+                roamingAnchors.Remove(id);
+                nextRoamTime.Remove(id);
+            }
 
             return alive;
         }
@@ -777,8 +898,58 @@ namespace Oxide.Plugins
 
         private const string UiPanelName = "ClassicZombiesCountUI";
         private const string UiLabelName = "ClassicZombiesCountLabel";
+        private const string HordeAnnouncementPanelName = "ClassicZombiesHordeAnnouncement";
+        private const string HordeAnnouncementLabelName = "ClassicZombiesHordeAnnouncementLabel";
         private string lastUiText = "";
         private bool uiCreated;
+        private Timer hordeAnnouncementTimer;
+
+        private void ShowHordeAnnouncement()
+        {
+            float duration = config.HordeAnnouncementDuration;
+            if (duration <= 0f) return;
+
+            float fadeDuration = Mathf.Max(0f, config.HordeAnnouncementFadeDuration);
+            hordeAnnouncementTimer?.Destroy();
+
+            foreach (var player in BasePlayer.activePlayerList)
+            {
+                if (player == null || !player.IsConnected) continue;
+
+                CuiHelper.DestroyUi(player, HordeAnnouncementPanelName);
+
+                var container = new CuiElementContainer();
+                container.Add(new CuiPanel
+                {
+                    Image = { Color = config.UiBackgroundColor, FadeIn = fadeDuration },
+                    RectTransform = { AnchorMin = "0.2 0.42", AnchorMax = "0.8 0.58" },
+                    FadeOut = fadeDuration
+                }, "Overlay", HordeAnnouncementPanelName);
+
+                container.Add(new CuiLabel
+                {
+                    Text =
+                    {
+                        Text = Lang("HordeAnnouncement", player.UserIDString),
+                        FontSize = 26,
+                        Align = TextAnchor.MiddleCenter,
+                        Color = config.UiHordeTextColor,
+                        FadeIn = fadeDuration
+                    },
+                    RectTransform = { AnchorMin = "0 0", AnchorMax = "1 1" },
+                    FadeOut = fadeDuration
+                }, HordeAnnouncementPanelName, HordeAnnouncementLabelName);
+
+                CuiHelper.AddUi(player, container);
+            }
+
+            hordeAnnouncementTimer = timer.Once(duration, () =>
+            {
+                foreach (var player in BasePlayer.activePlayerList)
+                    CuiHelper.DestroyUi(player, HordeAnnouncementPanelName);
+                hordeAnnouncementTimer = null;
+            });
+        }
 
         private string GetUiAnchorMin()
         {
@@ -869,6 +1040,7 @@ namespace Oxide.Plugins
         private void OnPlayerDisconnected(BasePlayer player)
         {
             CuiHelper.DestroyUi(player, UiPanelName);
+            CuiHelper.DestroyUi(player, HordeAnnouncementPanelName);
         }
 
         private void OnEntityDeath(BaseCombatEntity entity, HitInfo info)
@@ -889,6 +1061,9 @@ namespace Oxide.Plugins
             {
                 hordeLeaderId = 0;
             }
+
+            roamingAnchors.Remove(id);
+            nextRoamTime.Remove(id);
 
             // Clean tracking dictionaries to prevent growth
             lastHealth.Remove(id);
@@ -967,6 +1142,8 @@ namespace Oxide.Plugins
 
         private void UpdateSimpleAI()
         {
+            UpdateRoamingWaypoints();
+
             if (hordeActive && hordeLeaderId != 0)
                 UpdateHordeAI();
 
@@ -1208,6 +1385,7 @@ namespace Oxide.Plugins
             string msg = $"<color=#ff4444>A massive {eventName} zombie horde has emerged! (Difficulty x{difficulty:0.0}, Leaders: {leaderCount})</color>";
 
             PrintToChat(msg);
+            ShowHordeAnnouncement();
             Puts($"{eventName} horde started. Difficulty x{difficulty:0.00}, size {scaledSize}, leaders {leaderCount}.");
 
             if (leaderNpcConfig != null)
@@ -1273,6 +1451,8 @@ namespace Oxide.Plugins
 
             roamingZombieIds.Remove(npcId);
             hordeZombieIds.Remove(npcId);
+            roamingAnchors.Remove(npcId);
+            nextRoamTime.Remove(npcId);
         }
 
         // Radiation on hit + rare one-shot from behind

@@ -5,7 +5,8 @@ Oxide/uMod plugin for Rust that adds classic zombies using the **NpcSpawn** API.
 **License:** MIT
 
 ## Features
-- Roaming zombies evenly distributed across the map
+- Roaming zombies scattered across walkable map areas
+- Independent random local waypoints to keep roaming routes varied
 - Monthly / end-of-month large horde (with difficulty scaling)
 - Halloween special event (end of October) with multiple leaders and larger hordes
 - Dynamic event triggers (player count or death count)
@@ -16,7 +17,6 @@ Oxide/uMod plugin for Rust that adds classic zombies using the **NpcSpawn** API.
 - Chance of one-shot from behind
 - Per-player damage scaling
 - Automatic respawn of dead roaming zombies
-- Dynamic redistribution of spawn points
 - **Multiple kits with random selection**
 - **Kit personalities** (Runner / Tank)
 - **Random ability modifiers** (speed, health, damage)
@@ -78,10 +78,10 @@ Edit `oxide/config/ClassicZombies.json` then use `/zombie reload` (or `oxide.rel
 ### Timing & Performance
 | Option | Default | Description |
 |--------|---------|-------------|
-| Roam interval (seconds) | 120 | Legacy interval (mostly unused now) |
+| Roam interval (seconds) | 120 | Average interval between independent local roaming waypoints; each zombie gets randomized timing |
 | Horde check interval (seconds) | 3600 | How often the plugin checks for monthly/Halloween hordes |
-| AI update interval (seconds) | 5 | How often horde formation and retreat logic runs |
-| Redistribute roaming zombies every (seconds, 0 = disabled) | 600 | Moves living zombies to new even positions |
+| AI update interval (seconds) | 5 | How often local waypoint, horde formation, and retreat logic runs |
+| Redistribute roaming zombies every (seconds, 0 = disabled) | 0 | Legacy setting; periodic global redistribution is disabled because zombies now choose local random waypoints |
 | Respawn dead roaming zombies every (seconds, 0 = disabled) | 300 | Replaces missing roaming zombies |
 | Spawn delay between zombies (seconds) | 0.1 | Staggers spawns to reduce lag |
 | Enable server performance check before large spawns | true | Skips spawn if frame time is high |
@@ -100,6 +100,8 @@ Edit `oxide/config/ClassicZombies.json` then use `/zombie reload` (or `oxide.rel
 | UI text color | 1 1 1 1 | Normal text color |
 | UI text color when horde active | 1 0.4 0.4 1 | Text color during a horde |
 | UI fade duration (seconds, 0 = disabled) | 0.2 | Fade-in on first show |
+| Horde announcement duration (seconds, 0 = disabled) | 8 | How long the on-screen horde message remains before fading out |
+| Horde announcement fade duration (seconds) | 0.6 | Fade-in and fade-out time for the horde announcement |
 
 ### Stats & AI
 | Option | Default | Description |
@@ -108,7 +110,7 @@ Edit `oxide/config/ClassicZombies.json` then use `/zombie reload` (or `oxide.rel
 | Leader health multiplier | 3 | Leader health = base × this |
 | Zombie speed | 4.5 | Movement speed |
 | Leader speed | 6 | Leader movement speed |
-| Roam range | 40 | How far they wander from home |
+| Roam range | 40 | How far they wander from their changing local home position |
 | Chase range | 80 | Distance they start chasing |
 | Sense range | 60 | Detection distance |
 | Attack range multiplier | 1 | Scales attack distance |
@@ -183,7 +185,9 @@ Edit `oxide/config/ClassicZombies.json` then use `/zombie reload` (or `oxide.rel
 ## Notes
 - Monthly horde prefers the last day of the month (or 25th+ if none has run).
 - Halloween overrides size, leaders, radiation, speed, and one-shot chance.
-- Respawn and redistribute only affect roaming zombies, not the horde.
+- Respawn only affects roaming zombies, not the horde. Random waypoints are chosen on walkable navmesh near each zombie's local roaming anchor.
+- Existing configs with a nonzero redistribution interval should set it to `0`; global grid redistribution is no longer used.
+- Horde starts broadcast a fading CUI announcement to connected players, whether triggered by an event or `/zombie horde`.
 - On-screen CUI only redraws when the count changes (low performance impact).
 - Staggered spawning and the frame-time check help with large zombie counts.
 - Kit personalities and random modifiers are applied at spawn/respawn time.
