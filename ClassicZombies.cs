@@ -51,8 +51,9 @@ namespace Oxide.Plugins
         private const string DataFileName = "ClassicZombies";
 
         private StoredData storedData;
-        private List<ulong> roamingZombieIds = new List<ulong>();   // Living roaming zombies
-        private List<ulong> hordeZombieIds = new List<ulong>();     // Living horde followers
+        private HashSet<ulong> roamingZombieIds = new HashSet<ulong>();   // Living roaming zombies
+        private readonly HashSet<ulong> hordeZombieIds = new HashSet<ulong>();     // Living horde followers
+        private int pendingRoamingSpawns;
         private ulong hordeLeaderId;                                // Current horde leader userID
         private bool hordeActive;                                   // True while monthly horde is running
         private Timer hordeUpdateTimer;
@@ -60,8 +61,8 @@ namespace Oxide.Plugins
         // Reusable lists to reduce GC pressure in hot paths
         private readonly List<ulong> tempIdList = new List<ulong>(64);
         private readonly List<BasePlayer> tempPlayerList = new List<BasePlayer>(32);
-        private Dictionary<ulong, float> lastHealth = new Dictionary<ulong, float>();
-        private Dictionary<ulong, float> retreatUntil = new Dictionary<ulong, float>();
+        private readonly Dictionary<ulong, float> lastHealth = [];
+        private readonly Dictionary<ulong, float> retreatUntil = [];
         private int recentPlayerDeaths;
         private float lastDeathReset;
 
@@ -89,13 +90,13 @@ namespace Oxide.Plugins
             public string KitName = "zombie";
 
             [JsonProperty("Zombie kits (randomly chosen, leave empty to use single KitName)")]
-            public List<string> ZombieKits = new List<string>();
+            public List<string> ZombieKits = [];
 
             [JsonProperty("Leader kit name (optional)")]
             public string LeaderKitName = "zombie_leader";
 
             [JsonProperty("Leader kits (randomly chosen, leave empty to use single LeaderKitName)")]
-            public List<string> LeaderKits = new List<string>();
+            public List<string> LeaderKits = [];
 
             [JsonProperty("Enable call for help when attacked")]
             public bool EnableCallForHelp = true;
@@ -110,10 +111,10 @@ namespace Oxide.Plugins
             public bool EnableKitPersonalities = true;
 
             [JsonProperty("Runner kit names (faster, weaker)")]
-            public List<string> RunnerKits = new List<string> { "zombie_runner" };
+            public List<string> RunnerKits = ["zombie_runner"];
 
             [JsonProperty("Tank kit names (slower, tougher)")]
-            public List<string> TankKits = new List<string> { "zombie_tank" };
+            public List<string> TankKits = ["zombie_tank"];
 
             [JsonProperty("Enable night aggression boost")]
             public bool EnableNightAggression = true;
@@ -333,8 +334,7 @@ namespace Oxide.Plugins
             base.LoadConfig();
             try
             {
-                config = Config.ReadObject<Configuration>();
-                if (config == null) throw new Exception();
+                config = Config.ReadObject<Configuration>() ?? throw new Exception();
             }
             catch
             {
@@ -451,7 +451,9 @@ namespace Oxide.Plugins
         private void LoadData()
         {
             storedData = Interface.Oxide.DataFileSystem.ReadObject<StoredData>(DataFileName) ?? new StoredData();
-            roamingZombieIds = storedData.ActiveZombieIds ?? new List<ulong>();
+            roamingZombieIds = storedData.ActiveZombieIds != null
+                ? new HashSet<ulong>(storedData.ActiveZombieIds)
+                : new HashSet<ulong>();
         }
 
         private void SaveData()
@@ -580,10 +582,6 @@ namespace Oxide.Plugins
                 ["Health"] = health,
                 ["RoamRange"] = config.RoamRange,
                 ["ChaseRange"] = config.ChaseRange,
-                ["SenseRange"] = config.SenseRange,
-                ["AttackRangeMultiplier"] = config.AttackRangeMultiplier,
-                ["CheckVisionCone"] = config.CheckVisionCone,
-                ["VisionCone"] = config.VisionCone,
                 ["Speed"] = speed,
                 ["DamageScale"] = damage,
                 ["AimConeScale"] = config.AimConeScale,
@@ -594,7 +592,14 @@ namespace Oxide.Plugins
                 ["AreaMask"] = 1,
                 ["AgentTypeID"] = -1372625422,
                 ["HomePosition"] = "",
-                ["MemoryDuration"] = config.MemoryDuration,
+                ["Sensory"] = new JObject
+                {
+                    ["AttackRangeMultiplier"] = config.AttackRangeMultiplier,
+                    ["SenseRange"] = config.SenseRange,
+                    ["MemoryDuration"] = config.MemoryDuration,
+                    ["CheckVisionCone"] = config.CheckVisionCone,
+                    ["VisionCone"] = config.VisionCone
+                },
                 ["States"] = new JArray { "RoamState", "ChaseState", "CombatState" },
                 ["WearItems"] = new JArray(),
                 ["BeltItems"] = new JArray(),
@@ -602,8 +607,13 @@ namespace Oxide.Plugins
             };
         }
 
-        // Spawns a single zombie via NpcSpawn. Returns the userID or 0 on failure.
-        // Spawns a single zombie via NpcSpawn. Returns the userID or 0 on failure.
+        /// <summary>
+        /// Spawns a single zombie via NpcSpawn at the specified position.
+        /// </summary>
+        /// <param name="position">The world position to spawn the zombie.</param>
+        /// <param name="isHorde">If true, the zombie is part of the horde.</param>
+        /// <param name="isLeader">If true, the zombie is a horde leader.</param>
+        /// <returns>The userID of the spawned zombie, or 0 on failure.</returns>
         private ulong SpawnZombie(Vector3 position, bool isHorde = false, bool isLeader = false)
         {
             if (NpcSpawn == null) return 0;
@@ -623,11 +633,22 @@ namespace Oxide.Plugins
             {
                 if (isLeader)
                     hordeLeaderId = npcId;
-                else if (!hordeZombieIds.Contains(npcId))
+                else
                     hordeZombieIds.Add(npcId);
             }
-            else if (!roamingZombieIds.Contains(npcId))
+            else
+            {
                 roamingZombieIds.Add(npcId);
+            }
+
+            // Immediately update storedData.ActiveZombieIds for consistency
+            if (storedData != null)
+            {
+                tempIdList.Clear();
+                tempIdList.AddRange(roamingZombieIds);
+                tempIdList.AddRange(hordeZombieIds);
+                storedData.ActiveZombieIds = new List<ulong>(tempIdList);
+            }
 
             return npcId;
         }
@@ -652,14 +673,22 @@ namespace Oxide.Plugins
             var positions = GetEvenlyDistributedPositions(count);
             int spawned = 0;
             float delay = 0f;
+            pendingRoamingSpawns += positions.Count;
 
             foreach (var pos in positions)
             {
                 var p = pos;
                 timer.Once(delay, () =>
                 {
-                    if (SpawnZombie(p) != 0)
-                        spawned++;
+                    try
+                    {
+                        if (SpawnZombie(p) != 0)
+                            spawned++;
+                    }
+                    finally
+                    {
+                        pendingRoamingSpawns--;
+                    }
                 });
                 delay += config.SpawnDelay;
             }
@@ -724,16 +753,8 @@ namespace Oxide.Plugins
         // Called periodically to replace any missing roaming zombies
         private void RespawnDeadZombies()
         {
-            // Use tracked count first; only clean if we have evidence some are dead
-            int tracked = roamingZombieIds.Count;
-            if (tracked >= config.RoamingCount)
-            {
-                // Already at or above target — do nothing
-                return;
-            }
-
-            int alive = GetAliveRoamingCount();
-            int needed = config.RoamingCount - alive;
+            int aliveOrPending = GetAliveRoamingCount() + pendingRoamingSpawns;
+            int needed = config.RoamingCount - aliveOrPending;
             if (needed <= 0) return;
 
             var positions = GetEvenlyDistributedPositions(needed);
