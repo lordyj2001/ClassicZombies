@@ -727,7 +727,7 @@ namespace Oxide.Plugins
                 Puts($"Redistributed {moved} roaming zombies to new positions.");
         }
 
-        // Returns how many tracked roaming zombies are actually alive and cleans the list
+        // Unresolved IDs are retained because NpcSpawn may not have registered them yet.
         private int GetAliveRoamingCount()
         {
             int alive = 0;
@@ -735,19 +735,15 @@ namespace Oxide.Plugins
             foreach (var id in roamingZombieIds)
             {
                 var npc = BasePlayer.FindByID(id);
-                if (npc != null && !npc.IsDestroyed && npc.IsAlive())
+                if (npc == null || (!npc.IsDestroyed && npc.IsAlive()))
                     alive++;
                 else
                     toRemove.Add(id);
             }
-            // Only remove confirmed-dead IDs if we found some living ones
-            // This prevents wiping the list when NpcSpawn hasn't finished registering
-            if (alive > 0)
-            {
-                foreach (var id in toRemove)
-                    roamingZombieIds.Remove(id);
-            }
-            return alive > 0 ? alive : roamingZombieIds.Count;
+            foreach (var id in toRemove)
+                roamingZombieIds.Remove(id);
+
+            return alive;
         }
 
         // Called periodically to replace any missing roaming zombies
